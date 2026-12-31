@@ -74,6 +74,8 @@ export declare function extractTrustedGuardianHandoff(source: unknown, sessionID
  * remediation cannot be resurrected for a later user request.
  */
 export declare function extractCurrentTurnGuardianHandoff(messages: unknown, sessionID?: string): OpenCodeHandoff | null;
+/** True when the ID was closed unused, so a restriction it carried has not been discharged. */
+export declare function isHandoffExpired(handoffId: string): boolean;
 /**
  * Store an active handoff for a session.
  * Fails safe and ignores recently closed handoff IDs to prevent replay loops.

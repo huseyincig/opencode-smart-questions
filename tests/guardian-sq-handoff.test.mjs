@@ -26,6 +26,10 @@ import {
 import { setup as v2Setup } from "../dist/ui.js";
 import { buildRecommendationGuidance } from "../dist/guidance.js";
 
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: "tui", engineID: "legacy-test-host", sessions: [], history: [] }),
+});
+
 test.beforeEach(() => {
   resetHandoffTracking();
 });
@@ -41,6 +45,7 @@ async function createV2TuiHarness(t, options = {}, messageHistory = []) {
   const dispose = await v2Setup({
     location: { directory },
     options: { enabled: true, timeoutMs: 10, configDir: directory, ...options },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) {
         events.set(type, handler);

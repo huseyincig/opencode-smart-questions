@@ -68,8 +68,42 @@ export interface SmartQuestionDecisionRecord {
   status: 'auto' | 'manual' | 'unclassified' | 'unsupported' | 'replied' | 'cancelled' | 'error';
   reason?: string | undefined;
   matchedMarker?: string | undefined;
+  /** Stable code that is safe to show to RPC clients, unlike `reason` and `matchedMarker`. */
+  reasonCode?: string | undefined;
   timeoutMs?: number | undefined;
+  /** Canonical session directory, used to scope history; never sent to RPC clients. */
+  directory?: string | undefined;
   timestamp: number;
+}
+
+const REASON_CODE = /^[a-z0-9_-]{1,128}$/;
+
+export function getSmartQuestionDecisionHistory(options: {
+  limit: number;
+  sessionID?: string | undefined;
+  directory?: string | undefined;
+}): Array<{
+  formID: string;
+  sessionID: string;
+  status: string;
+  reasonCode?: string;
+  timestamp: number;
+}> {
+  const limit = Math.min(50, Math.floor(options.limit));
+  if (!(limit > 0)) return [];
+  const { directory } = options;
+  const entries = getRecentSmartQuestionDecisions({ sessionID: options.sessionID }).filter(
+    (entry) => !directory || entry.directory === directory
+  );
+  return entries.slice(-limit).map(
+    ({ formID, sessionID, status, reasonCode, timestamp }) => ({
+      formID,
+      sessionID,
+      status,
+      ...(reasonCode && REASON_CODE.test(reasonCode) ? { reasonCode } : {}),
+      timestamp,
+    })
+  );
 }
 
 const DECISION_STATE_SYMBOL = Symbol.for('opencode.smart-questions.decisions.v1');
@@ -94,7 +128,9 @@ export function recordSmartQuestionDecision(record: SmartQuestionDecisionRecord)
     status: record.status,
     ...(record.reason ? { reason: record.reason } : {}),
     ...(record.matchedMarker ? { matchedMarker: record.matchedMarker } : {}),
+    ...(record.reasonCode ? { reasonCode: record.reasonCode } : {}),
     ...(typeof record.timeoutMs === 'number' ? { timeoutMs: record.timeoutMs } : {}),
+    ...(record.directory ? { directory: record.directory } : {}),
     timestamp: typeof record.timestamp === 'number' ? record.timestamp : Date.now(),
   });
   while (store.length > MAX_DECISION_HISTORY) {

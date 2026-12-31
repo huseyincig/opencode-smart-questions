@@ -60,6 +60,21 @@ export function createDiagnosticError(code) {
     error.code = safeCode;
     return error;
 }
+const REASON_CODE = /^[a-z0-9_-]{1,128}$/;
+export function getSmartQuestionDecisionHistory(options) {
+    const limit = Math.min(50, Math.floor(options.limit));
+    if (!(limit > 0))
+        return [];
+    const { directory } = options;
+    const entries = getRecentSmartQuestionDecisions({ sessionID: options.sessionID }).filter((entry) => !directory || entry.directory === directory);
+    return entries.slice(-limit).map(({ formID, sessionID, status, reasonCode, timestamp }) => ({
+        formID,
+        sessionID,
+        status,
+        ...(reasonCode && REASON_CODE.test(reasonCode) ? { reasonCode } : {}),
+        timestamp,
+    }));
+}
 const DECISION_STATE_SYMBOL = Symbol.for('opencode.smart-questions.decisions.v1');
 const MAX_DECISION_HISTORY = 128;
 function getDecisionStore() {
@@ -79,7 +94,9 @@ export function recordSmartQuestionDecision(record) {
         status: record.status,
         ...(record.reason ? { reason: record.reason } : {}),
         ...(record.matchedMarker ? { matchedMarker: record.matchedMarker } : {}),
+        ...(record.reasonCode ? { reasonCode: record.reasonCode } : {}),
         ...(typeof record.timeoutMs === 'number' ? { timeoutMs: record.timeoutMs } : {}),
+        ...(record.directory ? { directory: record.directory } : {}),
         timestamp: typeof record.timestamp === 'number' ? record.timestamp : Date.now(),
     });
     while (store.length > MAX_DECISION_HISTORY) {

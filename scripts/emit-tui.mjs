@@ -87,6 +87,11 @@ if (!esbuildRuntimeRes.outputFiles || esbuildRuntimeRes.outputFiles.length === 0
 }
 
 const runtimeBundled = esbuildRuntimeRes.outputFiles[0].text;
+// The host only provides its virtual modules; a bare @opencode/plugin import would fail to load.
+if (/(?:from|import\s*\(?)\s*["']@opencode\/plugin(?:\/[^"']*)?["']/.test(runtimeBundled)) {
+  console.error("[emit-tui] dist/tui-runtime.js must not import @opencode/plugin at runtime");
+  process.exit(1);
+}
 const runtimeOut = path.join(dist, "tui-runtime.js");
 writeFileSync(runtimeOut, runtimeBundled, "utf8");
 

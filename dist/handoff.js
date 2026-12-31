@@ -509,6 +509,9 @@ function getHandoffState() {
     if (!(state.remediatedFormsById instanceof Map)) {
         state.remediatedFormsById = new Map();
     }
+    if (!(state.expiredHandoffIds instanceof Set)) {
+        state.expiredHandoffIds = new Set();
+    }
     // Hot-reload compatibility with v1 state that used an unbounded Set.
     if (state.consumedHandoffIds instanceof Set && state.consumedHandoffIds.size > 0) {
         const now = Date.now();
@@ -532,11 +535,23 @@ function pruneClosedHandoffs(state, now = Date.now()) {
         state.closedHandoffIds.delete(oldest);
     }
 }
-function closeHandoffId(state, handoffId, now = Date.now()) {
+function closeHandoffId(state, handoffId, now = Date.now(), expired = false) {
     pruneClosedHandoffs(state, now);
     state.closedHandoffIds.delete(handoffId);
     state.closedHandoffIds.set(handoffId, now);
     pruneClosedHandoffs(state, now);
+    const expiredIds = state.expiredHandoffIds;
+    expiredIds.delete(handoffId);
+    if (!expired)
+        return;
+    expiredIds.add(handoffId);
+    while (expiredIds.size > MAX_CLOSED_HANDOFF_IDS) {
+        expiredIds.delete(expiredIds.values().next().value);
+    }
+}
+/** True when the ID was closed unused, so a restriction it carried has not been discharged. */
+export function isHandoffExpired(handoffId) {
+    return getHandoffState().expiredHandoffIds.has(handoffId);
 }
 function boundActiveHandoffs(state, now = Date.now()) {
     while (state.activeHandoffsBySession.size > MAX_ACTIVE_HANDOFFS) {
@@ -546,7 +561,7 @@ function boundActiveHandoffs(state, now = Date.now()) {
         const oldest = state.activeHandoffsBySession.get(oldestSessionID);
         state.activeHandoffsBySession.delete(oldestSessionID);
         if (oldest?.handoff.handoffId) {
-            closeHandoffId(state, oldest.handoff.handoffId, now);
+            closeHandoffId(state, oldest.handoff.handoffId, now, true);
         }
     }
 }
@@ -590,7 +605,7 @@ export function getActiveHandoff(sessionID, maxAgeMs = DEFAULT_HANDOFF_TTL_MS) {
     const age = Date.now() - entry.createdAt;
     if (age > maxAgeMs) {
         state.activeHandoffsBySession.delete(sID);
-        closeHandoffId(state, entry.handoff.handoffId);
+        closeHandoffId(state, entry.handoff.handoffId, Date.now(), true);
         return undefined;
     }
     return entry.handoff;
@@ -691,4 +706,5 @@ export function resetHandoffTracking() {
     state.closedHandoffIds.clear();
     state.remediatedFormsById?.clear();
     state.consumedHandoffIds?.clear();
+    state.expiredHandoffIds?.clear();
 }

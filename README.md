@@ -2,16 +2,19 @@
 
 [![npm version](https://img.shields.io/npm/v/opencode-smart-questions?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/opencode-smart-questions)
 [![npm downloads](https://img.shields.io/npm/dm/opencode-smart-questions?color=blue&logo=npm&logoColor=white)](https://www.npmjs.com/package/opencode-smart-questions)
-[![OpenCode: v2.3.0+](https://img.shields.io/badge/OpenCode-v2.3.0%2B-10b981?logo=terminal&logoColor=white)](https://opencode.ai)
-[![Tests: 181/181 Passing](https://img.shields.io/badge/Tests-181%2F181%20Passing-339933?logo=githubactions&logoColor=white)](docs/verification.md)
-[![Live Host: 8/8 Passing](https://img.shields.io/badge/Live%20Host-8%2F8%20Passing-339933?logo=checkmarx&logoColor=white)](docs/acceptance-v2.md)
+[![OpenCode: v2.4.1+](https://img.shields.io/badge/OpenCode-v2.4.1%2B-10b981?logo=terminal&logoColor=white)](https://opencode.ai)
+[![Tests: 313/313 Passing](https://img.shields.io/badge/Tests-313%2F313%20Passing-339933?logo=githubactions&logoColor=white)](docs/verification.md)
+[![Live Host: 9/9 Passing](https://img.shields.io/badge/Live%20Host-9%2F9%20Passing-339933?logo=checkmarx&logoColor=white)](docs/acceptance-v2.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript&logoColor=white)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[Installation](#-installation) · [How Selection Works](#-how-selection-works) · [Architecture & Flowchart](#-architecture--selection-lifecycle) · [Guardian Coordination (Optional)](#-optional-coordination-with-opencode-guardian) · [Configuration](#-configuration) · [Validation](#-validation--testing)
+[Installation](#-installation) · [How Selection Works](#-how-selection-works) · [Architecture & Flowchart](#-architecture--selection-lifecycle) · [Desktop GUI](#️-native-desktop-gui-rune--psychoscript) · [Guardian Coordination (Optional)](#-optional-coordination-with-opencode-guardian) · [Configuration](#-configuration) · [Validation](#-validation--testing)
 
-A high-performance, deterministic **OpenCode V2** plugin (`@opencode/plugin` `2.3.0+` / `2.4.0+`) that automatically answers agent-recommended form choices after a configurable countdown, unless the user intervenes. It operates completely standalone and supports single-choice and multiple-choice forms on OpenCode V2 (`v2.3.0+`, verified on `v2.4.1`).
+A deterministic **OpenCode V2** plugin (`@opencode/plugin` `^2.4.1`) that automatically answers agent-recommended form choices after a configurable countdown, unless the user intervenes. It operates standalone, supports single-choice and multiple-choice forms, and is verified on OpenCode `v2.7.0`. It ships a server plugin, a terminal (TUI) adapter, a typed RPC contract and a native Desktop GUI.
+
+> [!WARNING]
+> **Behavior change in 2.0.0:** on hosts with `ctx.session.form`, the server plugin answers forms **even when no TUI is attached** (headless, SDK and Desktop servers).
 
 **Language-independent selection:** Question text and options can be written in any language. The plugin recognizes exact configured markers such as `[SQ:recommended]`; it does not translate or alter recommendations. Alternative markers like `(Recommended)` and `(Önerilen)` are also recognized by default.
 
@@ -19,31 +22,32 @@ A high-performance, deterministic **OpenCode V2** plugin (`@opencode/plugin` `2.
 
 ## 📊 Verification & Live Acceptance
 
+**v2.0.0** (31 December 2026) was verified with Node **26.13.1**, `@opencode/plugin` / `@opencode/client` **2.7.0**, `@opentui/core` / `@opentui/solid` **0.9.19**, `solid-js` **1.9.19**, and live OpenCode **v2.7.0**:
+
 ![Automated and host acceptance results](docs/assets/verification-overview.svg)
 
-Smart Questions **v1.3.4** was verified on **24 November 2026**, using Node **26.13.1**, `@opencode/plugin` **2.4.1**, and live OpenCode **v2.4.1**:
+- **Unit & Regression Suite:** **313 / 313** tests passing (`npm test`), including **43 / 43** Rune Desktop GUI mock-host/schema/parity tests and 50+ core engine concurrency/security tests.
+- **Live OpenCode v2.7.0 Acceptance:** **9 / 9** scenarios passing (`npm run test:acceptance`), including server-only auto-answer with no TUI attached, live RPC `getState`/`cancel`/`replyNow`, and packed tarball checks of `.`, `./tui`, `./rpc` and `gui/`.
+- **Local V2 Sandbox:** smoke test and **7 / 7** comprehensive scenarios pass.
+- **Static Checks:** standard, strict and GUI typechecks and Oxlint (`src`, `tests`, `gui`) report **0 warnings / 0 errors**.
+- **`NOT_RUN`:** interactive OpenCode Desktop (`opencode-desktop` binary) and interactive TTY rendering were not run on the Linux server host used for verification.
 
-- **Unit & Regression Suite:** **181 / 181** tests passing (`npm test`).
-- **Live OpenCode v2.4.1 Host Acceptance:** **8 / 8** end-to-end scenarios passing against a live `opencode serve` (`v2.4.1`) instance (`npm run test:acceptance`).
-- **Sandbox Scenarios:** **7 / 7** comprehensive V2 scenarios and the separate V2 smoke test pass.
-- **Static Analysis & Audit:** Standard and strict TypeScript gates pass; Oxlint reports **0 warnings / 0 errors**; `npm audit` reports **0 vulnerabilities**.
-
-Read the detailed [V2 Acceptance Report](docs/acceptance-v2.md) and [Technical Verification](docs/verification.md) for full reproduction steps and test harnesses.
-
-See the [1.3.4 release notes](CHANGELOG.md) for V2 `form.metadata.message`/`description` destructive & manual guard coverage, isolated `loadConfig` cache clones, in-flight user cancellation tombstones, canonical Plugin Mesh `bridge.ts` (`bindingOwner`) sync, and `v2.4.1` optimization/automation isolation.
+Read the [V2 Acceptance Report](docs/acceptance-v2.md), [Technical Verification](docs/verification.md) and [changelog](CHANGELOG.md) for details and reproduction steps.
 
 ---
 
 ## ✨ Key Highlights
 
-- **100% Standalone OpenCode V2 Operation:** Built purely on `@opencode/plugin` (`2.3.0+`) and `@opencode/plugin/tui` using `Plugin.define(...)` without any V1 legacy code or external runtime dependencies.
+- **100% Standalone OpenCode V2 Operation:** Built purely on `@opencode/plugin` (`^2.4.1`) and `@opencode/plugin/tui` using `Plugin.define(...)` without any V1 legacy code.
+- **One Countdown Owner:** The server plugin runs the engine where the host allows it; TUI and Desktop display state and send commands over typed RPC.
+- **Native Desktop GUI:** A Rune / Psychoscript composer pill, details panel and cancel command, localized in English and Turkish.
 - **Flexible Recommendation Matching:** Recognizes prefix (`(Recommended)`, `(Önerilen)`), suffix (`[SQ:recommended]`), description text, case-insensitive variations, and Turkish tokens across single-select and multi-select forms.
 - **Multi-Field Fallback:** With an explicit fallback policy, recommended fields retain their selections and unresolved fields use the first option. The default policy requests bounded agent remediation via `session.synthetic`.
 - **Configurable Fallback & Policies:** Supports `unclassifiedQuestionPolicy: 'fallback-first' | 'remediate-then-fallback' | 'remediate' | 'ignore'`, `fallbackToFirstOption: true`, and `fallbackOnManual: true`.
 - **Comprehensive Overlay State Visibility:** Renders dedicated visual states across all handled selectable forms: **AUTO** (cyan border, green checklist, countdown timer), **MANUAL** (yellow border, manual decision required), **UNCLASSIFIED** (cyan border, agent remediation in progress), and **ERROR** (red border).
 - **Fingerprint-Scoped Loop Protection:** Unclassified form loop budgets are strictly scoped to identical failure chains and question fingerprints. Chains cleanly reset upon successful AUTO selection, explicit MANUAL classification, form settlement, or new user inbox messages.
 - **Transport Failure Resilience:** Failed synthetic prompt remediation preserves retry capability without exhausting duplicate or budget state.
-- **Instant User Intervention:** Cancels countdown immediately upon user keypress, paste, draft file locking, or manual form selection.
+- **User Intervention:** In the TUI, keypress and paste cancel the countdown. On Desktop, use **Cancel** (there is no typing hook). Answering the form or sending a message also stops it.
 - **Subagent & Child Scope:** Root sessions are eligible by default. Set `includeSubagents: true` to include host-confirmed child sessions; unknown session topology remains ineligible.
 - **Zero Runtime Dependencies:** Pure TypeScript compiled to `dist/` with no third-party runtime dependencies.
 - **Decoupled Guardian & Plugin Mesh Coordination:** Optional, zero-dependency handoff (`[OPENCODE_HANDOFF:v1]`) and session-lease (`user_interaction`) coordination when paired with [OpenCode Guardian](https://github.com/huseyincig/opencode-guardian), [OpenCode Hi](https://github.com/huseyincig/opencode-hi), or other OpenCode V2 mesh plugins.
@@ -52,7 +56,9 @@ See the [1.3.4 release notes](CHANGELOG.md) for V2 `form.metadata.message`/`desc
 
 ## 📦 Installation
 
-The current version is **1.3.4** (OpenCode **v2.3.0+**, verified on **v2.4.1**).
+The current package version is **2.0.0**. Verified host: OpenCode **v2.7.0**.
+
+All peer dependencies are optional: `@opencode/plugin` `^2.4.1`, `@opentui/core` `>=0.8.0`, `@opentui/solid` `>=0.8.0`, `solid-js` `^1.9.12`.
 
 You can install **OpenCode Smart Questions** globally for all workspaces, per-project, via npm/CLI, or from a local checkout.
 
@@ -72,7 +78,7 @@ Or pin an exact version and pass optional inline plugin settings:
 {
   "plugins": [
     [
-      "opencode-smart-questions@1.3.0",
+      "opencode-smart-questions@2.0.0",
       {
         "timeoutMs": 30000,
         "includeSubagents": false
@@ -104,16 +110,18 @@ Or install it into your project's `node_modules` via npm:
 npm install -D opencode-smart-questions
 ```
 
-### 3. 🧩 Package Exports & Entrypoints (Server + TUI)
+### 3. 🧩 Package Exports & Entrypoints (Server, TUI, RPC, Desktop)
 
-OpenCode V2 automatically resolves both entrypoints from the single `"opencode-smart-questions"` specifier, or you can reference subpaths explicitly in custom hosts:
+OpenCode V2 resolves the server and TUI entrypoints from the single `"opencode-smart-questions"` specifier, or you can reference subpaths explicitly in custom hosts. The server plugin must be loaded: the TUI and Desktop GUI alone do not auto-answer.
 
 | Subpath | Plugin ID | Description |
 | :--- | :--- | :--- |
-| `opencode-smart-questions` (`.`) | `opencode-smart-questions` | OpenCode V2 server plugin (`context`/`prompt` hooks, SSE event subscriber, mesh RPC & leases) |
+| `opencode-smart-questions` (`.`) | `opencode-smart-questions` | V2 server plugin (`dist/index.js`): engine, `context`/`prompt` hooks, event subscriber, RPC, mesh leases |
 | `opencode-smart-questions/server` | `opencode-smart-questions` | Explicit alias for the V2 server plugin (`dist/index.js`) |
-| `opencode-smart-questions/tui` | `opencode-smart-questions.tui` | OpenCode V2 TUI plugin (`session.composer.top` slot, countdown timer, keyboard cancellation, `session.form.reply`) |
+| `opencode-smart-questions/tui` | `opencode-smart-questions.tui` | V2 TUI plugin (`dist/tui.js`): countdown display and keyboard cancellation; legacy engine fallback |
 | `opencode-smart-questions/ui` | `opencode-smart-questions.tui` | Standalone bundled TUI module (`dist/ui.js`) |
+| `opencode-smart-questions/rpc` | contract `opencode-smart-questions` | Typed RPC contract (`dist/rpc.js`) |
+| `opencode-smart-questions/gui-experimental` | `smart-questions` | Rune Desktop GUI manifest (`gui/plugin.toml`) |
 
 ### 4. 🛠️ Local Development (`file://` Checkout)
 
@@ -136,10 +144,10 @@ npm ci && npm run build
 ## ⚡ How Selection Works
 
 1. The agent marks each recommended option by appending `[SQ:recommended]` to its label.
-2. The V2 server plugin (`session.hook('context')`) injects concise guidance into eligible sessions, while the V2 TUI plugin intercepts `form.created` and runs `classifyV2Form`.
-3. With the default `unclassifiedQuestionPolicy: "remediate"`, unclassified forms request bounded agent remediation via `client.session.synthetic`. Explicit fallback policies can select the first option for unresolved fields while preserving recommendations in the other fields. Ambiguous label-to-value mappings never auto-submit.
-4. A countdown timer begins (`30000 ms` default). Any keyboard press, paste, or manual selection cancels the pending countdown immediately and writes a draft lockfile.
-5. If the form remains pending and eligible upon expiry, the TUI validates the lockfile and submits `context.data.session.form.reply`.
+2. The server plugin injects concise guidance into eligible sessions (`session.hook('context')`), receives `form.created`, and classifies the form.
+3. With the default `unclassifiedQuestionPolicy: "remediate"`, unclassified forms request bounded agent remediation via `session.synthetic`. Explicit fallback policies can select the first option for unresolved fields while preserving recommendations in the other fields. Ambiguous label-to-value mappings never auto-submit.
+4. A countdown begins (`30000 ms` default). A TUI keypress or paste, a Desktop **Cancel**, or a user message stops it.
+5. If the form is still pending and eligible on expiry (plus a `250 ms` grace for remote cancels), the server replies with `ctx.session.form.reply()`.
 
 > [!IMPORTANT]
 > **Selection is not permission.** The plugin cannot determine whether a recommendation is safe, reversible, or authorized. Destructive operations should always require explicit human approval.
@@ -148,28 +156,73 @@ npm ci && npm run build
 
 ## 🔄 Architecture & Selection Lifecycle
 
+On hosts with `ctx.session.form` (OpenCode `v2.4.5+`; verified on `v2.7.0`), the **server plugin** (`src/index.ts`, `src/engine.ts`, `src/server-host.ts`) owns:
+
+- form classification, countdowns and `ctx.session.form.reply()`;
+- bounded synthetic remediation;
+- `manualOnPatterns` and `form.metadata.message` / `description` guards;
+- automation isolation for `ses_aut_*` sessions and their nested subagents;
+- mesh `user_interaction` leases.
+
 ```mermaid
 flowchart TD
-    Event["form.created event received from OpenCode V2"] --> Scope{"Eligible session?"}
-    Scope -->|Unknown topology or excluded child| Ignore["Bypass event; no auto-reply"]
-    Scope -->|Root or opted-in child| Detect["Scan form fields for recommendation markers"]
+    Event["Server plugin receives form.created"] --> Scope{"Eligible session?"}
+    Scope -->|Automation, unknown topology or excluded child| Ignore["No auto-reply"]
+    Scope -->|Root or opted-in child| Detect{"Classification"}
 
-    Detect --> DetectCheck{"Classification status?"}
-    DetectCheck -->|Manual| Manual["Show MANUAL overlay and lock"]
-    DetectCheck -->|Unclassified| Fallback["Apply configured remediation or fallback policy"]
-    DetectCheck -->|Auto| DraftCheck{"Draft coordination writable?"}
+    Detect -->|Manual| Manual["Wait for the user"]
+    Detect -->|Unclassified| Fallback["Apply remediation or fallback policy"]
+    Detect -->|Auto| Timer["Countdown; state published over RPC"]
 
-    DraftCheck -->|Unavailable| Ignore
-    DraftCheck -->|Ready| Timer["Start countdown timer"]
+    Timer --> Intervene{"Cancelled before timeout?"}
+    Intervene -->|TUI keypress/paste, Desktop Cancel, user message| Cancel["Countdown cancelled; form stays with user"]
+    Intervene -->|No| Recheck{"Form still pending?"}
 
-    Timer --> Intervene{"User intervention before timeout?"}
-    Intervene -->|Keypress or paste| Cancel["Write draft lock and cancel countdown"]
-    Intervene -->|Timer expires cleanly| Recheck{"Lock absent & form still pending?"}
-
-    Recheck -->|No| Cancel
-    Recheck -->|Yes| Reply["Dispatch session.form.reply"]
-    Reply --> Complete["Agent resumes turn with selected answer"]
+    Recheck -->|No| Settled["Nothing sent"]
+    Recheck -->|Yes| Reply["ctx.session.form.reply"]
 ```
+
+### Typed RPC contract (`./rpc`)
+
+Contract id `opencode-smart-questions`:
+
+| Member | Purpose |
+| :--- | :--- |
+| `getState` | Engine owner (`server` or `tui`), per-session form state, and optional redacted history (`historyLimit` 0–50) |
+| `cancel` | Stops a countdown by `formID`; returns `cancelled`, `already_cancelled`, `too_late` or `not_found` |
+| `replyNow` | Submits the recommendation immediately; requires the current `generation` |
+| `getConfig` | Redacted configuration summary (marker and pattern counts, not their contents) |
+| `updated` event | Live session state changes |
+
+**Fail-closed:** if RPC registration fails, server auto-answer does not start, because there would be no way to cancel it.
+
+### TUI behavior
+
+The TUI (`./tui`, `src/ui.tsx`) depends on who the server says owns the engine:
+
+| Server reports | TUI behavior |
+| :--- | :--- |
+| `owner: "server"` | Displays state; a keypress or paste immediately disables the countdown and sends RPC `cancel` |
+| `owner: "tui"` (legacy hosts without `ctx.session.form`, such as `v2.4.1`) | Runs the local engine (`src/tui-host.ts`) with draft lockfiles and `session.form.reply` |
+| Unknown or unavailable | Stays passive (never replies), but still forwards cancel attempts |
+
+Modifier shortcuts and navigation keys (for example `Page Up`, `Home`, function keys) do not cancel. The legacy fallback is covered by mock-host tests; it was not run on a real older host for this release.
+
+---
+
+## 🖥️ Native Desktop GUI (Rune / Psychoscript)
+
+`./gui-experimental` points to `gui/plugin.toml` (Rune contract `1.23`, minimal `capabilities = ["server-rpc"]`). It only displays server state and sends RPC commands.
+
+- **Composer pill:** live countdown/status with a menu for **Cancel**, **Answer Now** and **Details**.
+- **Session details panel:** responsive, with mobile drawer support. Shows the question and recommended choices, a progress bar, **Cancel** / **Answer Now**, the last 20 redacted decisions and a redacted config summary.
+- **Command:** `smart-questions.cancel`.
+- **Languages:** English and Turkish (`gui/locales/{en,tr}.json`).
+
+> [!CAUTION]
+> **Desktop does not cancel while you type.** The TUI cancels countdowns on keypress and paste, but OpenCode Desktop (Rune contract `1.23`) exposes no native form-typing hook. Choosing or typing in the form will not stop the timer. Press **Cancel** on the pill or panel, or run `smart-questions.cancel`. Submitting the form or sending a message also ends the countdown.
+
+The GUI is tested against a mock host only; it has not been run in an interactive OpenCode Desktop (`NOT_RUN`).
 
 ---
 
@@ -189,7 +242,7 @@ However, when used together in the same OpenCode environment, they optionally co
 
 ## ⚙️ Configuration (`smart-question.json`)
 
-Settings are resolved hierarchically from `<project>/.opencode/smart-question.json`, `<project>/smart-question.json`, or `~/.config/opencode/smart-question.json`:
+Settings are resolved hierarchically from `<project>/.opencode/smart-question.json`, `<project>/smart-question.json`, or `~/.config/opencode/smart-question.json`. When the server owns the engine, these files and plugin options are read on the server side and control the countdown. `uiText` localizes the TUI overlay; the Desktop GUI uses its own locale files.
 
 ```json
 {
@@ -245,6 +298,8 @@ npm ci
 npm run typecheck
 npm run typecheck:strict
 npm run lint
+npx tsc --noEmit -p gui/tsconfig.json
+npx oxlint gui tests/gui-rune.test.mjs --deny-warnings
 npm run test:all
 node sandbox/smoke-test.mjs
 node sandbox/comprehensive-test.mjs
@@ -253,15 +308,20 @@ npm pack --dry-run
 ```
 
 - **CI Matrix:** Runs on Node 22, 24, and 26 with strict typechecking and Oxlint verification.
-- **Acceptance Report:** See [V2 Acceptance](docs/acceptance-v2.md) for live OpenCode `v2.4.1` host verification.
+- **Acceptance Report:** See [V2 Acceptance](docs/acceptance-v2.md) for live OpenCode `v2.7.0` host verification.
 - **Technical Specifications:** Detailed boundaries and limitations are documented in [Technical Verification](docs/verification.md).
 
 ---
 
 ## 🏗️ Project Layout
 
-- `src/index.ts`: Pure OpenCode V2 server plugin (`Plugin.define`) registering `context`/`prompt` hooks, `event.subscribe`, and mesh state RPC.
-- `src/ui.tsx`: Pure OpenCode V2 TUI plugin (`Plugin.define`) with reactive Solid overlay, countdown, `user_interaction` leases, and `session.form.reply`.
+- `src/index.ts`: OpenCode V2 server plugin (`Plugin.define`) registering `context`/`prompt` hooks, `event.subscribe`, and mesh state RPC.
+- `src/engine.ts`: Host-agnostic countdown state machine, remediation budget and cancellation tombstones.
+- `src/server-host.ts`: Connects the engine to `ctx.session.*` and serves the RPC contract.
+- `src/rpc.ts`: Typed RPC contract shared by server, TUI and Desktop GUI.
+- `src/ui.tsx`: OpenCode V2 TUI plugin with Solid overlay and RPC display/cancel client.
+- `src/tui-host.ts`: Legacy TUI-owned engine adapter.
+- `gui/`: Rune / Psychoscript Desktop plugin (manifest, entry, views, locales).
 - `src/bridge.ts`: Universal OpenCode V2 Plugin Mesh bridge (`BRIDGE_REVISION: 2.3.1`) providing capability discovery, session leases, provenance envelopes, and failover RPC.
 - `src/backend.ts`: Shared unclassified remediation prompt builder.
 - `src/detector.ts`: Pure recommendation parser enforcing single/multi-choice invariants.

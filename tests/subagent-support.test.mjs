@@ -7,6 +7,9 @@ import path from "node:path";
 import { OpencodeSmartQuestions } from "../dist/index.js";
 
 const childSession = (id = "ses-child") => ({ id, parentID: "ses-root", directory: "/tmp" });
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: "tui", engineID: "legacy-test-host", sessions: [], history: [] }),
+});
 
 test("V2 backend with includeSubagents: true injects guidance into child session context", async () => {
   const hooks = new Map();
@@ -61,6 +64,7 @@ test("V2 TUI with includeSubagents: true auto-replies to child session forms", a
         configDir: tempDir,
       },
       location: { directory: tempDir },
+      client: { rpc: legacyOwnerRpc },
       data: {
         on(type, handler) {
           handlers.set(type, handler);

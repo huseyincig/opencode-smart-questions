@@ -1,6 +1,6 @@
 # Verification and limitations
 
-This document describes the **v1.3.4** evaluation on **24 November 2026**.
+This document describes the evaluation of Smart Questions **v2.0.0** (**31 December 2026**) on OpenCode **v2.7.0**, including the Rune Desktop GUI. Sections for earlier releases below are historical.
 
 ## Automated checks
 
@@ -11,6 +11,8 @@ npm ci
 npm run typecheck
 npm run typecheck:strict
 npm run lint
+npx tsc --noEmit -p gui/tsconfig.json
+npx oxlint gui tests/gui-rune.test.mjs --deny-warnings
 npm run test:all
 node sandbox/smoke-test.mjs
 node sandbox/comprehensive-test.mjs
@@ -18,19 +20,30 @@ npm audit
 npm pack --dry-run
 ```
 
-CI declares Node 22.x, 24.x and 26.x. The local verification run used Node **26.13.1**, `@opencode/plugin` **2.4.1**, and OpenCode **v2.4.1**.
+CI declares Node 22.x, 24.x and 26.x. The local verification run used Node **26.13.1**, `@opencode/plugin` and `@opencode/client` **2.7.0**, `@opentui/core` and `@opentui/solid` **0.9.19**, `solid-js` **1.9.19**, and OpenCode **v2.7.0**.
 
 ## Current results
 
 | Check | Observed result |
 | --- | --- |
-| Unit and regression tests (`npm test`) | **181/181 passed** |
-| Live OpenCode `v2.4.1` acceptance (`npm run test:acceptance`) | **8/8 scenarios passed** against live `opencode serve` |
-| Strict TypeScript and Oxlint | **Passed**, 0 warnings / 0 errors |
-| Simulated V2 comprehensive scenarios | **7/7 passed** |
-| Separate V2 smoke test | **Passed** |
-| Dependency audit (`npm audit`) | **0 vulnerabilities** |
-| Packaging dry run (`npm pack --dry-run`) | Expected server, UI, TUI, declaration, and documentation files included |
+| Unit and regression tests (`npm test`) | **313/313 passed**, including **43/43** Rune Desktop GUI mock-host/schema/parity tests and 50+ core engine concurrency/security tests |
+| Live OpenCode `v2.7.0` acceptance (`npm run test:acceptance`) | **9/9 scenarios passed**; see [acceptance report](acceptance-v2.md) |
+| `npm run typecheck`, `npm run typecheck:strict`, `npx tsc --noEmit -p gui/tsconfig.json` | **Passed**, 0 errors |
+| `npm run lint`, `npx oxlint gui tests/gui-rune.test.mjs --deny-warnings` | **Passed**, 0 warnings / 0 errors |
+| Local V2 sandbox comprehensive scenarios | **7/7 passed** |
+| Local V2 sandbox smoke test | **Passed** |
+| Packed tarball (`.`, `./tui`, `./rpc`, `gui/`) | **Passed** as live scenario 9 (`opencode-smart-questions-2.0.0.tgz`) |
+| `npm pack --dry-run` | **63 files, 199.0 kB** |
+| `npm audit --omit=dev --omit=optional` | **0 vulnerabilities** |
+| Interactive OpenCode Desktop (`opencode-desktop` binary) | **`NOT_RUN`** on this Linux server host |
+| Interactive TTY rendering | **`NOT_RUN`** on this Linux server host |
+
+## v2.0.0: OpenCode v2.7.0 & Rune Desktop coverage
+
+- **Server-owned engine (`src/engine.ts`, `src/server-host.ts`; `tests/engine.test.mjs`)**: Cancel-versus-reply races, single countdown across engine instances, stale generations, newer-form supersession, reload and reconcile behavior, remediation budget, automation isolation, unreadable-history hold, and per-directory isolation.
+- **Typed RPC (`src/rpc.ts`)**: `getState`, `cancel`, `replyNow`, `getConfig`, `updated`; live `getState`/`cancel`/`replyNow` in acceptance.
+- **TUI adapter and legacy fallback (`src/ui.tsx`, `src/tui-host.ts`)**: Tested against mocked TUI hosts; the live keypress scenario also uses a mocked TUI context.
+- **Rune Desktop GUI (`gui/`; `tests/gui-rune.test.mjs`)**: Manifest schema, RPC constant parity, EN/TR catalog parity, sandbox-module restrictions, snapshot ordering, countdown ticking, button outcomes and disposal, all against a mock host.
 
 ## v1.3.4 regression & fix coverage
 
@@ -108,14 +121,18 @@ CI declares Node 22.x, 24.x and 26.x. The local verification run used Node **26.
 | Recommendation parsing | Configured markers, Unicode NFC normalization, flexible prefix/suffix/description matching | No semantic understanding or verification of the recommended action |
 | Selection policies | Default unclassified-form remediation via `session.synthetic`; explicit first-option fallback preserves recommendations in other fields | Fallback can resolve ambiguous recommendations by choosing the first match; ambiguous V2 label-to-value mapping is still rejected |
 | Session scope | Root sessions by default; host-confirmed children only with `includeSubagents: true` | Unknown topology is excluded; Guardian's interactive handoffs remain root-scoped |
-| V2 forms | Supported selectable fields map to stable values; synchronization, lockfile, pending ownership and cancellation are rechecked | Global, hidden, conditional and unsupported fields are excluded; already-issued replies cannot be recalled |
-| V2 backend registration | `session.hook('context')`, `session.hook('prompt')`, and `event.subscribe` with reverse-order disposal | No global tool transform is registered |
+| V2 forms | Supported selectable fields map to stable values; pending state and cancellation are rechecked before reply (the legacy TUI engine also checks draft lockfiles) | Global, hidden, conditional and unsupported fields are excluded; already-issued replies cannot be recalled. Eligibility is not limited to question-tool forms |
+| Engine ownership | The server runs the engine when `ctx.session.form` exists; the TUI runs it only after the server reports `owner: "tui"` | An unknown owner is passive. Without a server RPC registration, nothing is auto-answered |
+| Cancellation | TUI keypress/paste, Desktop Cancel button or command, RPC `cancel`, user message | Desktop has no native form-typing hook. A remote cancel arriving after submission returns `too_late`; the 250 ms grace is a chosen value, not a measured latency bound |
+| Restart and reconnect | Reload keeps cancel tombstones in process memory; startup reconcile inspects up to 100 recent sessions of the server's directory (mock-tested) | A host process restart loses cancellations and history, so a still-pending form can count down again |
+| V2 backend registration | `session.hook('context')`, `session.hook('prompt')`, `event.subscribe`, and typed RPC with reverse-order disposal | No global tool transform is registered |
 | Configuration | Malformed explicit settings disable selection; project files take precedence over global settings | Global preferences remain effective during normal installation |
 | Manual classification | Default `fallbackOnManual: false` honors manual markers and Guardian `auto_select=forbidden` | Enabling `fallbackOnManual` opts out of this guard. Selection never grants execution permission |
 
 ## Source and test references
 
 - [Release notes](../CHANGELOG.md)
-- [V2 server](../src/index.ts), [V2 TUI](../src/ui.tsx), [V2 forms](../src/form-adapter.ts), [Handoff protocol](../src/handoff.ts), [Mesh bridge](../src/bridge.ts)
+- [V2 server](../src/index.ts), [Engine](../src/engine.ts), [Server host](../src/server-host.ts), [RPC contract](../src/rpc.ts), [V2 TUI](../src/ui.tsx), [Legacy TUI host](../src/tui-host.ts), [V2 forms](../src/form-adapter.ts), [Handoff protocol](../src/handoff.ts), [Mesh bridge](../src/bridge.ts)
+- [Desktop GUI manifest](../gui/plugin.toml), [Engine tests](../tests/engine.test.mjs), [GUI tests](../tests/gui-rune.test.mjs)
 - [Debugging regressions](../tests/debug-regressions.test.mjs), [Live V2 acceptance](../tests/v2-live-acceptance.mjs)
 - [Sandbox scenarios](../sandbox/comprehensive-test.mjs), [CI workflow](../.github/workflows/ci.yml)

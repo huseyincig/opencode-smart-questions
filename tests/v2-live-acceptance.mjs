@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { OpenCode } from '@opencode/client';
-import OpencodeSmartQuestions, {
-  SQ_GUIDANCE_SENTINEL,
-  resolveLockPath,
-  resetHandoffTracking,
-} from '../dist/index.js';
+import { SMART_QUESTIONS_RPC_DEFINITION } from '../dist/index.js';
 import OpencodeSmartQuestionsTui from '../dist/tui.js';
 
 console.log('========================================================================');
-console.log('   OPENCODE V2 LIVE ACCEPTANCE TEST SUITE');
+console.log('   OPENCODE V2 LIVE ACCEPTANCE TEST SUITE (server-owned engine)');
 console.log('========================================================================');
 
 const rootDir = path.resolve(import.meta.dirname, '..');
@@ -32,28 +28,21 @@ function getFreePort() {
   });
 }
 
-async function waitForServer(client, timeoutMs = 15_000) {
+async function waitUntil(predicate, timeoutMs = 10_000, label = 'condition') {
   const deadline = Date.now() + timeoutMs;
+  let lastError;
   while (Date.now() < deadline) {
     try {
-      const info = await client.server.info();
-      if (info) return info;
-    } catch {
-      // Server still booting
+      const value = await predicate();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
     }
-    await delay(150);
+    await delay(50);
   }
-  throw new Error(`opencode serve did not become ready within ${timeoutMs}ms`);
-}
-
-async function waitUntil(predicate, timeoutMs = 5_000, label = 'condition') {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const val = await predicate();
-    if (val) return val;
-    await delay(40);
-  }
-  throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms`);
+  throw new Error(
+    `Timed out waiting for ${label} after ${timeoutMs}ms${lastError ? `: ${lastError.message ?? lastError._tag}` : ''}`
+  );
 }
 
 const tempWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-v2-live-'));
@@ -61,42 +50,44 @@ const tempPackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-v2-pack-'));
 const tempExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-v2-extract-'));
 
 let serverProc = null;
-const sseAbort = new AbortController();
 let disposeTui = null;
-let disposeServerPlugin = null;
 
 try {
-  // 1. Verify Installed Host Version
   console.log('\n[GATE 1] Host Binary Verification...');
-  const opencodeVersionOutput = execSync('opencode --version', { encoding: 'utf8' }).trim();
-  console.log(`    Detected OpenCode binary version: ${opencodeVersionOutput}`);
-  assert.match(opencodeVersionOutput, /2\.(3|4)\./, 'Host version must be OpenCode v2.3.x or v2.4.x');
+  const version = execSync('opencode --version', { encoding: 'utf8' }).trim();
+  console.log(`    Detected OpenCode binary version: ${version}`);
+  const [major, minor, patch] = (/(\d+)\.(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
+  assert.ok(
+    major === 2 && (minor > 4 || (minor === 4 && patch >= 1)),
+    `Host version must be OpenCode v2.4.1 or newer, got ${version}`
+  );
 
-  // 2. Configure Isolated Temp Workspace (NEVER touch ~/.config/opencode)
   console.log('\n[GATE 2] Isolated Workspace & Plugin Discovery...');
   const opencodeDir = path.join(tempWorkspace, '.opencode');
-  fs.mkdirSync(path.join(opencodeDir, 'plugins'), { recursive: true });
-  fs.symlinkSync(rootDir, path.join(opencodeDir, 'plugins', 'opencode-smart-questions'), 'dir');
+  fs.mkdirSync(opencodeDir, { recursive: true });
   fs.writeFileSync(
     path.join(tempWorkspace, 'opencode.json'),
-    JSON.stringify({ $schema: 'https://opencode.ai/config.json', plugins: [rootDir] }, null, 2),
-    'utf8'
+    JSON.stringify({ $schema: 'https://opencode.ai/config.json', plugins: [rootDir] }, null, 2)
   );
-  fs.writeFileSync(
-    path.join(opencodeDir, 'smart-question.json'),
-    JSON.stringify({ enabled: true, timeoutMs: 250, recommendedMarkers: ['[SQ:recommended]'], manualMarkers: ['[SQ:manual]'] }, null, 2),
-    'utf8'
-  );
+  const configPath = path.join(opencodeDir, 'smart-question.json');
+  const writeConfig = (extra = {}) =>
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          enabled: true,
+          timeoutMs: 250,
+          recommendedMarkers: ['[SQ:recommended]'],
+          manualMarkers: ['[SQ:manual]'],
+          ...extra,
+        },
+        null,
+        2
+      )
+    );
+  writeConfig();
 
-  const pluginListOutput = execSync('opencode plugin list', { cwd: tempWorkspace, encoding: 'utf8' });
-  assert.ok(
-    pluginListOutput.includes('opencode-smart-questions'),
-    `opencode plugin list must include opencode-smart-questions. Got:\n${pluginListOutput}`
-  );
-  console.log('    ✓ opencode plugin list discovered opencode-smart-questions');
-
-  // 3. Spawn isolated opencode serve
-  console.log('\n[GATE 3] Spawning Live opencode serve...');
+  console.log('\n[GATE 3] Spawning Live opencode serve (no TUI attached)...');
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   serverProc = spawn('opencode', ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
@@ -104,211 +95,95 @@ try {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, OPENCODE_DISABLE_AUTOUPDATE: '1' },
   });
-
   const serverPassword = await new Promise((resolve, reject) => {
-    let stdoutBuf = '';
-    let stderrBuf = '';
-    const timer = setTimeout(() => {
-      reject(new Error(`Timed out waiting for opencode serve password. stdout=${stdoutBuf} stderr=${stderrBuf}`));
-    }, 15_000);
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(
+      () => reject(new Error(`Timed out waiting for opencode serve password. stderr=${stderr}`)),
+      20_000
+    );
     serverProc.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8');
-      const m = /server password\s+(\S+)/.exec(stdoutBuf);
-      if (m && m[1]) {
+      stdout += chunk.toString('utf8');
+      const match = /server password\s+(\S+)/.exec(stdout);
+      if (match) {
         clearTimeout(timer);
-        resolve(m[1]);
+        resolve(match[1]);
       }
     });
     serverProc.stderr.on('data', (chunk) => {
-      stderrBuf += chunk.toString('utf8');
+      stderr += chunk.toString('utf8');
     });
     serverProc.once('exit', (code) => {
       clearTimeout(timer);
-      reject(new Error(`opencode serve exited early (${code}). stdout=${stdoutBuf} stderr=${stderrBuf}`));
+      reject(new Error(`opencode serve exited early (${code}). stderr=${stderr}`));
     });
   });
 
-  const authHeader = `Basic ${Buffer.from(`opencode:${serverPassword}`).toString('base64')}`;
   const client = OpenCode.make({
     baseUrl,
     headers: {
-      Authorization: authHeader,
+      Authorization: `Basic ${Buffer.from(`opencode:${serverPassword}`).toString('base64')}`,
       'x-opencode-directory': tempWorkspace,
     },
   });
-  const serverInfo = await waitForServer(client);
-  console.log(`    ✓ Live opencode serve ready at ${baseUrl} (version: ${serverInfo.version ?? opencodeVersionOutput})`);
+  await waitUntil(() => client.server.info(), 20_000, 'server readiness');
 
-  const livePlugins = await client.plugin.list();
-  assert.ok(livePlugins && typeof livePlugins === 'object', 'client.plugin.list() must return plugin list output');
+  const location = { directory: tempWorkspace };
+  const rpc = client.rpc(SMART_QUESTIONS_RPC_DEFINITION);
+  const getState = (input = {}) => rpc.getState(input, { location });
+  const rootSession = await client.session.create({ title: 'V2 Live Acceptance Root', location });
 
-  // 4. Bridge live SSE + HTTP API to built dist/index.js & dist/tui.js
-  console.log('\n[GATE 4] Wiring Built dist/index.js & dist/tui.js to Live Server...');
-  resetHandoffTracking();
+  const owner = await waitUntil(async () => (await getState()).owner, 30_000, 'live plugin RPC');
+  assert.equal(owner, 'server', 'the real loaded server plugin must own the countdown');
+  const config = await rpc.getConfig({}, { location });
+  assert.equal(config.timeoutMs, 250);
+  console.log('    ✓ Server plugin loaded; getState/getConfig answer over live RPC');
 
-  const tuiListeners = new Map();
-  const keyListeners = new Map();
-  const formCache = new Map();
-  const sessionCache = new Map();
-  const messageCache = new Map();
-  let activeRouteSessionID = '';
-
-  const serverHooks = new Map();
-  disposeServerPlugin = await OpencodeSmartQuestions.setup({
-    location: { directory: tempWorkspace },
-    options: { enabled: true, timeoutMs: 250, configDir: opencodeDir },
-    session: {
-      get: async ({ sessionID }) => client.session.get({ sessionID }),
-      hook: async (name, cb) => {
-        serverHooks.set(name, cb);
-        return { dispose: async () => { serverHooks.delete(name); } };
-      },
-    },
-    event: {
-      subscribe: (opts) => client.event.subscribe(opts),
-    },
+  const createForm = (title, fields, sessionID = rootSession.id) =>
+    client.session.form.create({ sessionID, title, fields });
+  const select = (key, labels, extra = {}) => ({
+    key,
+    type: 'string',
+    label: `${key}?`,
+    options: labels.map(([value, label]) => ({ value, label })),
+    ...extra,
   });
-
-  const emitToTui = async (type, event) => {
-    const set = tuiListeners.get(type);
-    if (!set) return;
-    for (const handler of Array.from(set)) {
-      await handler(event);
-    }
+  const isPending = async (form) =>
+    (await client.session.form.list({ sessionID: form.sessionID })).some((f) => f.id === form.id);
+  const settled = (form, label) => waitUntil(async () => !(await isPending(form)), 10_000, label);
+  const stateFor = async (form) => {
+    const { sessions } = await getState({ sessionID: form.sessionID });
+    const state = sessions[0]?.state;
+    return state?.formID === form.id ? state : null;
+  };
+  const phaseReached = (form, phase) =>
+    waitUntil(
+      async () => {
+        const state = await stateFor(form);
+        return state?.phase === phase ? state : null;
+      },
+      10_000,
+      `phase ${phase}`
+    );
+  const cancelForm = (form) =>
+    client.session.form.cancel({ sessionID: form.sessionID, formID: form.id });
+  const staysPending = async (form, label) => {
+    await delay(900);
+    assert.equal(await isPending(form), true, label);
   };
 
-  disposeTui = await OpencodeSmartQuestionsTui.setup({
-    location: { directory: tempWorkspace },
-    options: {},
-    client: {
-      session: {
-        synthetic: async (input) =>
-          client.session.synthetic({
-            ...input,
-            resume: false,
-          }),
-      },
-    },
-    data: {
-      on(type, handler) {
-        let set = tuiListeners.get(type);
-        if (!set) {
-          set = new Set();
-          tuiListeners.set(type, set);
-        }
-        set.add(handler);
-        return () => set.delete(handler);
-      },
-      session: {
-        get: (sessionID) => sessionCache.get(sessionID),
-        sync: async (sessionID) => {
-          const info = await client.session.get({ sessionID });
-          sessionCache.set(sessionID, info);
-          return info;
-        },
-        message: {
-          list: (sessionID) => messageCache.get(sessionID) ?? [],
-          sync: async (sessionID) => {
-            const msgs = await client.session.context({ sessionID });
-            messageCache.set(sessionID, msgs);
-            return msgs;
-          },
-        },
-        form: {
-          sync: async (sessionID) => {
-            const forms = await client.session.form.list({ sessionID });
-            formCache.set(sessionID, forms);
-            return forms;
-          },
-          list: (sessionID) => formCache.get(sessionID) ?? [],
-          reply: async ({ sessionID, formID, answer }) =>
-            client.session.form.reply({ sessionID, formID, answer }),
-          invalidate: (sessionID) => {
-            formCache.delete(sessionID);
-          },
-        },
-      },
-    },
-    renderer: {
-      keyInput: {
-        on(type, handler) {
-          let set = keyListeners.get(type);
-          if (!set) {
-            set = new Set();
-            keyListeners.set(type, set);
-          }
-          set.add(handler);
-        },
-        off(type, handler) {
-          keyListeners.get(type)?.delete(handler);
-        },
-      },
-    },
-    ui: {
-      router: {
-        current: () =>
-          activeRouteSessionID
-            ? { type: 'session', sessionID: activeRouteSessionID }
-            : { type: 'home' },
-      },
-      slot: () => () => {},
-    },
-  });
+  console.log('\n[SCENARIO 1] Server-only AUTO form...');
+  const autoForm = await createForm('Deployment strategy', [
+    select('strategy', [['canary', 'Canary'], ['blue_green', 'Blue-Green [SQ:recommended]']]),
+  ]);
+  await settled(autoForm, 'AUTO form settlement');
+  const { history } = await getState({ sessionID: rootSession.id, historyLimit: 10 });
+  assert.ok(history.some((d) => d.formID === autoForm.id && d.status === 'replied'));
+  console.log('    ✓ Scenario 1 passed');
 
-  // Pump live SSE events from opencode serve into TUI data.on listeners
-  const sseStream = client.event.subscribe({ signal: sseAbort.signal });
-  const ssePump = (async () => {
-    try {
-      for await (const evt of sseStream) {
-        if (sseAbort.signal.aborted) break;
-        if (evt && typeof evt === 'object' && typeof evt.type === 'string') {
-          await emitToTui(evt.type, evt);
-        }
-      }
-    } catch {
-      // Aborted on cleanup
-    }
-  })();
-
-  // Create root session on live server
-  const rootSession = await client.session.create({ title: 'V2 Live Acceptance Root' });
-  sessionCache.set(rootSession.id, rootSession);
-  activeRouteSessionID = rootSession.id;
-
-  // Verify V2 server context hook injects SQ_GUIDANCE_SENTINEL
-  const ctxEvent = { sessionID: rootSession.id, system: [], messages: [] };
-  await serverHooks.get('context')(ctxEvent);
-  assert.equal(ctxEvent.system.length, 1);
-  assert.ok(ctxEvent.system[0].text.includes(SQ_GUIDANCE_SENTINEL));
-  console.log('    ✓ Server context hook & SSE pump active');
-
-  // Scenario 1: Root AUTO form -> live form.created SSE -> countdown -> form.reply -> settled
-  console.log('\n[SCENARIO 1] Live Root AUTO Form...');
-  const autoForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Deployment strategy',
-    fields: [{
-      key: 'strategy',
-      type: 'string',
-      label: 'Deployment strategy?',
-      options: [
-        { value: 'canary', label: 'Canary' },
-        { value: 'blue_green', label: 'Blue-Green [SQ:recommended]' },
-      ],
-    }],
-  });
-  await waitUntil(async () => {
-    const pending = await client.session.form.list({ sessionID: rootSession.id });
-    return !pending.some((f) => f.id === autoForm.id);
-  }, 5_000, 'AUTO form settlement');
-  console.log('    ✓ Scenario 1 passed: Live AUTO form auto-replied and settled');
-
-  // Scenario 2: Multiselect form with minItems/maxItems -> settled
-  console.log('\n[SCENARIO 2] Live Multiselect Form (minItems/maxItems)...');
-  const multiForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Select checks',
-    fields: [{
+  console.log('\n[SCENARIO 2] Server-only multiselect form...');
+  const multiForm = await createForm('Select checks', [
+    {
       key: 'checks',
       type: 'multiselect',
       label: 'Select checks',
@@ -319,248 +194,209 @@ try {
         { value: 'lint', label: 'Linter [SQ:recommended]' },
         { value: 'e2e', label: 'E2E' },
       ],
-    }],
-  });
-  await waitUntil(async () => {
-    const pending = await client.session.form.list({ sessionID: rootSession.id });
-    return !pending.some((f) => f.id === multiForm.id);
-  }, 5_000, 'Multiselect form settlement');
-  console.log('    ✓ Scenario 2 passed: Multiselect form auto-replied and settled');
+    },
+  ]);
+  await settled(multiForm, 'multiselect settlement');
+  console.log('    ✓ Scenario 2 passed');
 
-  // Scenario 3: User keypress intervention -> draft lock, cancelled, stays pending
-  console.log('\n[SCENARIO 3] Live User Keypress Cancellation...');
-  const keyForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Select mode',
-    fields: [{
-      key: 'mode',
-      type: 'string',
-      label: 'Select mode',
-      options: [
-        { value: 'fast', label: 'Fast [SQ:recommended]' },
-        { value: 'safe', label: 'Safe' },
-      ],
-    }],
-  });
-  const lockPath3 = resolveLockPath(opencodeDir, keyForm.id);
-  await delay(50);
-  for (const fn of keyListeners.get('keypress') ?? []) fn({ name: 'down' });
-  await delay(350);
-  assert.equal(fs.existsSync(lockPath3), true, 'Draft lockfile must exist after keypress');
-  const pendingAfterKey = await client.session.form.list({ sessionID: rootSession.id });
-  assert.ok(pendingAfterKey.some((f) => f.id === keyForm.id), 'Cancelled form must remain pending');
-  await client.session.form.cancel({ sessionID: rootSession.id, formID: keyForm.id });
-  await waitUntil(() => !fs.existsSync(lockPath3), 2_000, 'lockfile removal after cancel');
-  console.log('    ✓ Scenario 3 passed: Keypress cancelled auto-reply and held draft lock');
+  console.log('\n[SCENARIO 3] Server-only MANUAL form...');
+  const manualForm = await createForm('Confirm drop', [
+    select('confirm', [['yes', 'Yes [SQ:manual]'], ['no', 'No']]),
+  ]);
+  await phaseReached(manualForm, 'manual');
+  await staysPending(manualForm, 'MANUAL form must remain pending');
+  await cancelForm(manualForm);
+  console.log('    ✓ Scenario 3 passed');
 
-  // Scenario 4: MANUAL form ([SQ:manual]) -> suppressed, stays pending
-  console.log('\n[SCENARIO 4] Live MANUAL Form Suppression...');
-  const manualForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Confirm drop',
-    fields: [{
-      key: 'confirm',
-      type: 'string',
-      label: 'Drop staging DB?',
-      options: [
-        { value: 'yes', label: 'Yes [SQ:manual]' },
-        { value: 'no', label: 'No' },
-      ],
-    }],
-  });
-  await delay(350);
-  const pendingManual = await client.session.form.list({ sessionID: rootSession.id });
-  assert.ok(pendingManual.some((f) => f.id === manualForm.id), 'MANUAL form must remain pending');
-  await client.session.form.cancel({ sessionID: rootSession.id, formID: manualForm.id });
-  console.log('    ✓ Scenario 4 passed: MANUAL form suppressed');
+  console.log('\n[SCENARIO 4] Server-only UNCLASSIFIED remediation...');
+  const unclassForm = await createForm('Choose database', [
+    select('db', [['pg', 'PostgreSQL'], ['mysql', 'MySQL']]),
+  ]);
+  await waitUntil(
+    async () => {
+      const sessionID = rootSession.id;
+      const inbox = await client.session.inbox.list({ sessionID });
+      const context = await client.session.context({ sessionID });
+      return JSON.stringify([inbox, context]).includes('[Smart Questions protocol remediation]');
+    },
+    10_000,
+    'synthetic remediation in the session'
+  );
+  await staysPending(unclassForm, 'UNCLASSIFIED form must not be auto-answered');
+  await cancelForm(unclassForm);
+  console.log('    ✓ Scenario 4 passed');
 
-  // Scenario 5: UNCLASSIFIED form -> real client.session.synthetic remediation -> verified in inbox/context
-  console.log('\n[SCENARIO 5] Live UNCLASSIFIED Form Synthetic Remediation...');
-  const unclassForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Choose database',
-    fields: [{
-      key: 'db',
-      type: 'string',
-      label: 'Which database?',
-      options: [
-        { value: 'pg', label: 'PostgreSQL' },
-        { value: 'mysql', label: 'MySQL' },
-      ],
-    }],
-  });
-  await waitUntil(async () => {
-    const inbox = await client.session.inbox.list({ sessionID: rootSession.id });
-    return inbox.some(
-      (item) =>
-        item.type === 'synthetic' &&
-        typeof item.payload?.text === 'string' &&
-        item.payload.text.includes('[Smart Questions protocol remediation]')
-    );
-  }, 5_000, 'synthetic remediation in session inbox');
-  await client.session.form.cancel({ sessionID: rootSession.id, formID: unclassForm.id });
-  console.log('    ✓ Scenario 5 passed: Real synthetic remediation recorded in live session inbox');
-
-  // Scenario 6: Subagent (parentID set) isolation
-  console.log('\n[SCENARIO 6] Live Subagent Session Isolation...');
-  const childSession = await client.session.create({
+  console.log('\n[SCENARIO 5] Server-only subagent isolation and opt-in...');
+  const child = await client.session.create({
     title: 'V2 Live Acceptance Child',
     parentID: rootSession.id,
+    location,
   });
-  assert.equal(childSession.parentID, rootSession.id, 'Child session must have parentID');
-  sessionCache.set(childSession.id, childSession);
-  const childForm = await client.session.form.create({
-    sessionID: childSession.id,
-    title: 'Subagent choice',
-    fields: [{
-      key: 'sub',
-      type: 'string',
-      label: 'Subagent choice?',
-      options: [
-        { value: 'a', label: 'A [SQ:recommended]' },
-        { value: 'b', label: 'B' },
-      ],
-    }],
-  });
-  await delay(350);
-  const pendingChild = await client.session.form.list({ sessionID: childSession.id });
-  assert.ok(pendingChild.some((f) => f.id === childForm.id), 'Child session form must be ignored by default');
-  await client.session.form.cancel({ sessionID: childSession.id, formID: childForm.id });
+  const childFields = [select('sub', [['a', 'A [SQ:recommended]'], ['b', 'B']])];
+  const childForm = await createForm('Subagent choice', childFields, child.id);
+  await staysPending(childForm, 'child forms are ignored by default');
+  await cancelForm(childForm);
+  writeConfig({ includeSubagents: true });
+  const optInForm = await createForm('Subagent opt-in', childFields, child.id);
+  await settled(optInForm, 'child opt-in settlement');
+  writeConfig();
+  console.log('    ✓ Scenario 5 passed');
 
-  const sqConfigPath = path.join(opencodeDir, 'smart-question.json');
-  const prevConfig = fs.readFileSync(sqConfigPath, 'utf8');
-  try {
-    fs.writeFileSync(
-      sqConfigPath,
-      JSON.stringify({
-        enabled: true,
-        timeoutMs: 250,
-        recommendedMarkers: ['[SQ:recommended]'],
-        manualMarkers: ['[SQ:manual]'],
-        includeSubagents: true,
-      }, null, 2),
-      'utf8'
-    );
-    const childAutoForm = await client.session.form.create({
-      sessionID: childSession.id,
-      title: 'Subagent opt-in choice',
-      fields: [{
-        key: 'sub_opt',
-        type: 'string',
-        label: 'Subagent opt-in?',
-        options: [
-          { value: 'proceed', label: 'Proceed [SQ:recommended]' },
-          { value: 'skip', label: 'Skip' },
-        ],
-      }],
+  console.log('\n[SCENARIO 6] Server-only Guardian handoff...');
+  const guardian = async (autoSelect, id) => {
+    const session = await client.session.create({ title: `Guardian ${id}`, location });
+    await client.session.synthetic({
+      sessionID: session.id,
+      text: `[opencode-guardian remediation]\n\n[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=choice\nauto_select=${autoSelect}\nhandoff_id=${id}\n\nChoose.`,
+      description: 'Guardian handoff',
+      metadata: { 'opencode-guardian': true },
+      delivery: 'queue',
+      resume: false,
     });
-    await waitUntil(async () => {
-      const pending = await client.session.form.list({ sessionID: childSession.id });
-      return !pending.some((f) => f.id === childAutoForm.id);
-    }, 5_000, 'Child session opt-in form settlement');
-  } finally {
-    fs.writeFileSync(sqConfigPath, prevConfig, 'utf8');
-  }
-  console.log('    ✓ Scenario 6 passed: Subagent form isolated by default and auto-replied with includeSubagents=true');
+    await delay(300);
+    return createForm(
+      'Approve',
+      [select('approve', [['yes', 'Yes [SQ:recommended]'], ['no', 'No']])],
+      session.id
+    );
+  };
+  const forbidden = await guardian('forbidden', 'live_forbid_1');
+  await phaseReached(forbidden, 'manual');
+  await staysPending(forbidden, 'auto_select=forbidden must block auto-reply');
+  await cancelForm(forbidden);
+  const allowed = await guardian('allowed', 'live_allow_1');
+  await settled(allowed, 'auto_select=allowed settlement');
+  console.log('    ✓ Scenario 6 passed');
 
-  // Scenario 7: Guardian coordination over live session.synthetic
-  console.log('\n[SCENARIO 7] Live Guardian Coordination over session.synthetic...');
-  await client.session.synthetic({
-    sessionID: rootSession.id,
-    text: '[opencode-guardian remediation]\n\n[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=approval\nauto_select=forbidden\nhandoff_id=live_forbid_1\n\nApproval needed.',
-    description: 'Guardian handoff forbidden',
-    metadata: { 'opencode-guardian': true },
-    delivery: 'queue',
-    resume: false,
-  });
-  const guardForbiddenForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Approve action',
-    fields: [{
-      key: 'approve',
-      type: 'string',
-      label: 'Approve?',
-      options: [
-        { value: 'yes', label: 'Yes [SQ:recommended]' },
-        { value: 'no', label: 'No' },
-      ],
-    }],
-  });
-  await delay(350);
-  const pendingForbidden = await client.session.form.list({ sessionID: rootSession.id });
-  assert.ok(pendingForbidden.some((f) => f.id === guardForbiddenForm.id), 'auto_select=forbidden must block auto-reply');
-  await client.session.form.cancel({ sessionID: rootSession.id, formID: guardForbiddenForm.id });
+  console.log('\n[SCENARIO 7] Live RPC cancel and replyNow...');
+  writeConfig({ timeoutMs: 60_000 });
+  const modeFields = [select('mode', [['fast', 'Fast [SQ:recommended]'], ['safe', 'Safe']])];
+  const cancelTarget = await createForm('Cancel me', modeFields);
+  await phaseReached(cancelTarget, 'countdown');
+  const cancelInput = { formID: cancelTarget.id, sessionID: rootSession.id, reason: 'command' };
+  assert.equal((await rpc.cancel(cancelInput, { location })).outcome, 'cancelled');
+  assert.equal((await rpc.cancel(cancelInput, { location })).outcome, 'already_cancelled');
+  assert.equal((await stateFor(cancelTarget)).phase, 'cancelled');
+  assert.equal(await isPending(cancelTarget), true);
+  await cancelForm(cancelTarget);
 
-  await client.session.synthetic({
-    sessionID: rootSession.id,
-    text: '[opencode-guardian remediation]\n\n[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=live_allow_1\n\nChoice allowed.',
-    description: 'Guardian handoff allowed',
-    metadata: { 'opencode-guardian': true },
-    delivery: 'queue',
-    resume: false,
-  });
-  const guardAllowedForm = await client.session.form.create({
-    sessionID: rootSession.id,
-    title: 'Select environment',
-    fields: [{
-      key: 'env',
-      type: 'string',
-      label: 'Environment?',
-      options: [
-        { value: 'staging', label: 'Staging [SQ:recommended]' },
-        { value: 'prod', label: 'Prod' },
-      ],
-    }],
-  });
-  await waitUntil(async () => {
-    const pending = await client.session.form.list({ sessionID: rootSession.id });
-    return !pending.some((f) => f.id === guardAllowedForm.id);
-  }, 5_000, 'auto_select=allowed form settlement');
-  console.log('    ✓ Scenario 7 passed: Guardian handoff forbidden blocks, allowed proceeds & tombstones');
+  const replyTarget = await createForm('Answer now', modeFields);
+  const { generation } = await phaseReached(replyTarget, 'countdown');
+  const replyInput = { sessionID: rootSession.id, formID: replyTarget.id, generation };
+  assert.equal(
+    (await rpc.replyNow({ ...replyInput, generation: generation + 1 }, { location })).outcome,
+    'stale_generation'
+  );
+  assert.equal((await rpc.replyNow(replyInput, { location })).outcome, 'replied');
+  await settled(replyTarget, 'replyNow settlement');
+  console.log('    ✓ Scenario 7 passed');
 
-  // Scenario 8: Packed artifact check
-  console.log('\n[SCENARIO 8] Packed Artifact Import Verification...');
-  const packJson = execSync(`npm pack --json --pack-destination "${tempPackDir}"`, {
-    cwd: rootDir,
-    encoding: 'utf8',
+  console.log('\n[SCENARIO 8] TUI adapter attached: keypress cancels over live RPC...');
+  const listeners = new Map();
+  const keys = new Map();
+  let tuiReplies = 0;
+  disposeTui = await OpencodeSmartQuestionsTui.setup({
+    location,
+    options: {},
+    client,
+    data: {
+      on(type, handler) {
+        listeners.set(type, handler);
+        return () => listeners.delete(type);
+      },
+      session: {
+        get: () => undefined,
+        form: {
+          sync: async () => {},
+          list: () => [],
+          reply: async () => {
+            tuiReplies++;
+          },
+          invalidate: () => {},
+        },
+      },
+    },
+    renderer: {
+      keyInput: {
+        on: (type, handler) => keys.set(type, handler),
+        off: (type) => keys.delete(type),
+      },
+    },
+    ui: {
+      router: { current: () => ({ type: 'session', sessionID: rootSession.id }) },
+      slot: () => () => {},
+    },
   });
-  const packInfo = JSON.parse(packJson);
+  await delay(300);
+  const keyForm = await createForm('Typing', modeFields);
+  await listeners.get('form.created')({ data: { form: keyForm }, location });
+  await phaseReached(keyForm, 'countdown');
+  keys.get('keypress')({ name: 'a' });
+  const cancelled = await phaseReached(keyForm, 'cancelled');
+  assert.equal(cancelled.cancelReason, 'keypress');
+  assert.equal(tuiReplies, 0, 'a display-only TUI must never reply');
+  assert.equal(await isPending(keyForm), true);
+  await cancelForm(keyForm);
+  console.log('    ✓ Scenario 8 passed');
+
+  console.log('\n[SCENARIO 9] Packed Artifact Import Verification...');
+  const packInfo = JSON.parse(
+    execSync(`npm pack --json --pack-destination "${tempPackDir}"`, {
+      cwd: rootDir,
+      encoding: 'utf8',
+    })
+  );
   const tgzName = Array.isArray(packInfo)
     ? packInfo[0]?.filename
-    : (packInfo?.['opencode-smart-questions']?.filename ?? Object.values(packInfo ?? {})[0]?.filename);
+    : Object.values(packInfo ?? {})[0]?.filename;
   assert.ok(tgzName, 'npm pack must produce a tarball');
   execSync(`tar -xzf "${path.join(tempPackDir, tgzName)}" -C "${tempExtractDir}"`);
-
   const pkgDir = path.join(tempExtractDir, 'package');
   fs.symlinkSync(path.join(rootDir, 'node_modules'), path.join(pkgDir, 'node_modules'), 'dir');
-  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const packedPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
-  assert.equal(packedPkg.version, rootPkg.version);
-  assert.equal(packedPkg.devDependencies?.['@opencode-ai/plugin'], undefined);
+  const readPackage = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  assert.equal(readPackage(pkgDir).version, readPackage(rootDir).version);
   const packedServer = await import(path.join(pkgDir, 'dist', 'index.js'));
   const packedTui = await import(path.join(pkgDir, 'dist', 'tui.js'));
   assert.equal(packedServer.default.id, 'opencode-smart-questions');
   assert.equal(typeof packedServer.default.setup, 'function');
   assert.equal(packedTui.default.id, 'opencode-smart-questions.tui');
   assert.equal(typeof packedTui.default.setup, 'function');
-  console.log(`    ✓ Scenario 8 passed: Packed artifact (${tgzName}) imports cleanly`);
-
-  sseAbort.abort();
-  await ssePump;
+  for (const file of [
+    'gui/plugin.toml',
+    'gui/init.js',
+    'gui/locales/en.json',
+    'gui/locales/tr.json',
+    'dist/rpc.js',
+  ]) {
+    assert.ok(fs.statSync(path.join(pkgDir, file)).size > 0, `tarball must contain ${file}`);
+  }
+  // Resolved by name, so the package's own `./rpc` export is what is exercised.
+  const rpcImport = `const m = await import('opencode-smart-questions/rpc'); process.stdout.write(m.SMART_QUESTIONS_RPC_DEFINITION.id);`;
+  assert.equal(
+    execFileSync(process.execPath, ['--input-type=module', '-e', rpcImport], {
+      cwd: pkgDir,
+      encoding: 'utf8',
+    }),
+    SMART_QUESTIONS_RPC_DEFINITION.id
+  );
+  console.log(`    ✓ Scenario 9 passed (${tgzName})`);
 
   console.log('\n========================================================================');
-  console.log(`   ALL 8 LIVE OPENCODE (${opencodeVersionOutput}) ACCEPTANCE SCENARIOS PASSED`);
+  console.log(`   ALL 9 LIVE OPENCODE (${version}) ACCEPTANCE SCENARIOS PASSED`);
   console.log('========================================================================');
 } finally {
-  sseAbort.abort();
-  try { disposeTui?.(); } catch {}
-  try { await disposeServerPlugin?.(); } catch {}
-  if (serverProc && !serverProc.killed) {
+  try {
+    disposeTui?.();
+  } catch {}
+  if (serverProc && serverProc.exitCode === null) {
+    const exited = new Promise((resolve) => serverProc.once('exit', resolve));
     serverProc.kill('SIGTERM');
-    await delay(250);
-    if (!serverProc.killed) serverProc.kill('SIGKILL');
+    await Promise.race([exited, delay(3_000)]);
+    if (serverProc.exitCode === null) serverProc.kill('SIGKILL');
   }
   fs.rmSync(tempWorkspace, { recursive: true, force: true });
   fs.rmSync(tempPackDir, { recursive: true, force: true });
   fs.rmSync(tempExtractDir, { recursive: true, force: true });
 }
+// The API client keeps pooled sockets open.
+process.exit(0);

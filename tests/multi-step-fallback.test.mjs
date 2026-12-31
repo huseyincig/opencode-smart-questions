@@ -10,6 +10,10 @@ import { classifyV2Form, detectV2FormRecommendations } from '../dist/form-adapte
 
 const TEST_ROOT_SESSION_ID = 'ses-multi-step-root';
 
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: 'tui', engineID: 'legacy-test-host', sessions: [], history: [] }),
+});
+
 async function createV2TuiHarness(t, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-multi-step-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -23,6 +27,7 @@ async function createV2TuiHarness(t, options = {}) {
     location: { directory },
     options: { enabled: true, configDir: directory, ...options },
     client: {
+      rpc: legacyOwnerRpc,
       session: {
         synthetic: async (params) => {
           synthetics.push(params);

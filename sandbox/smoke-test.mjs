@@ -41,6 +41,12 @@ try {
       recommendedMarkers: ['(Recommended)', '(Önerilen)'],
       configDir: sandboxDir,
     },
+    // A server without `ctx.session.form` hands the countdown to the TUI.
+    client: {
+      rpc: () => ({
+        getState: async () => ({ owner: 'tui', engineID: 'sandbox', sessions: [], history: [] }),
+      }),
+    },
     data: {
       on(type, handler) {
         events.set(type, handler);

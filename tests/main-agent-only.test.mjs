@@ -8,6 +8,9 @@ import { OpencodeSmartQuestions } from "../dist/index.js";
 
 const childSession = (id = "ses-child") => ({ id, parentID: "ses-root", directory: "/tmp" });
 const rootSession = (id = "ses-root") => ({ id, directory: "/tmp" });
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: "tui", engineID: "legacy-test-host", sessions: [], history: [] }),
+});
 
 test("V2 backend injects guidance only for root sessions and never registers global tool guidance", async () => {
   const hooks = new Map();
@@ -79,6 +82,7 @@ test("V2 TUI ignores child-session forms", async () => {
         configDir: tempDir,
       },
       location: { directory: tempDir },
+      client: { rpc: legacyOwnerRpc },
       data: {
         on(type, handler) {
           handlers.set(type, handler);

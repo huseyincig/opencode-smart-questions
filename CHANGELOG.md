@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.0.0 — 2026-12-31
+
+Targets OpenCode `v2.7.0`.
+
+### Breaking and behavior changes
+
+- **Headless, SDK and Desktop servers now auto-answer.** On hosts with `ctx.session.form`, the server plugin owns the countdown and replies through `ctx.session.form.reply()`. An attached TUI is no longer required. If you relied on forms staying pending without a TUI, set `enabled: false` or remove the server plugin.
+- **Peer floor raised:** `@opencode/plugin` is now `^2.4.1` (was `^2.3.0 || ^2.4.0`), which drops `2.3.x`. All peer dependencies remain optional.
+- **Server reply timing:** the server submits `250 ms` after the displayed countdown ends, to give remote cancels time to arrive.
+- **Server configuration applies:** in server mode, `smart-question.json` and plugin options are resolved on the server side.
+
+### Added
+
+- **Server-owned engine (`src/engine.ts`, `src/server-host.ts`)**: Form classification, countdowns, bounded synthetic remediation, `manualOnPatterns` and `form.metadata.{message,description}` guards, automation isolation (`ses_aut_*`, including nested subagents of automation runs), mesh `user_interaction` leases, and replies.
+- **Typed RPC contract (new `./rpc` export, id `opencode-smart-questions`)**: `getState`, `cancel`, `replyNow`, redacted `getConfig`, and `updated` events. Fail-closed: if RPC registration fails, server auto-answer does not start.
+- **Native Rune / Psychoscript Desktop GUI (new `./gui-experimental` export → `gui/plugin.toml`)**: Rune contract `1.23`, only the `server-rpc` capability. Composer pill with countdown/status menu (Cancel, Answer Now, Details), responsive session details panel with mobile drawer (question and recommended choices, progress bar, Cancel / Answer Now, last 20 redacted decisions, redacted config summary), `smart-questions.cancel` command, and EN/TR localization.
+
+### Changed
+
+- **TUI (`src/ui.tsx`)**: Now a thin adapter that displays state and cancels when the server owns the engine. Keypress and paste send RPC `cancel`. As a legacy fallback, it runs its own engine (`src/tui-host.ts`) only when the server reports `owner: "tui"`, and stays passive while the owner is unknown.
+
+### Known limits
+
+- Desktop does not cancel on typing: Rune contract `1.23` exposes no native form-typing hook. Use **Cancel**, `smart-questions.cancel`, submit the form, or send a message.
+- `NOT_RUN`: interactive OpenCode Desktop (`opencode-desktop`) and interactive TTY rendering.
+- The legacy TUI-owned fallback is covered by mock-host tests only; it was not run on a real older host.
+- A host process restart loses cancellations and decision history.
+
+### Verification (31 December 2026, Node 26.13.1)
+
+- `npm test`: 313/313 passed, including 43/43 Rune Desktop GUI tests.
+- Live OpenCode `v2.7.0` acceptance: 9/9 scenarios passed.
+- Local V2 sandbox: smoke test and 7/7 scenarios passed.
+- Typechecks (standard, strict, GUI) and Oxlint (`src`, `tests`, `gui`): 0 warnings / 0 errors.
+
 ## 1.3.4 — 2026-11-24
 
 - **V2 `form.metadata.message` / `description` Guard & First-Match Preservation (`src/form-adapter.ts`)**: Extended `V2FormInfo` with `metadata?: Record<string, unknown>` and scanned `form.metadata.message` and `form.metadata.description` (where OpenCode V2 carries form body prompts) for manual markers (`[SQ:manual]`, `[SQ_DECISION:manual]`) and destructive `manualOnPatterns`; fixed the outer-loop break so the first matched manual marker is never overwritten by subsequent checks.

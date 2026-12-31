@@ -8,6 +8,11 @@ import { computeOverlayViewModel } from '../dist/view-model.js';
 import { resolveAgentName, setup as v2Setup } from '../dist/ui.js';
 import { resolveLockPath } from '../dist/draft-guard.js';
 
+// A server without `ctx.session.form` hands the countdown to the TUI.
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: 'tui', engineID: 'legacy-host', sessions: [], history: [] }),
+});
+
 test('computeOverlayViewModel computes distinct visual metadata for AUTO, MANUAL, UNCLASSIFIED, and ERROR states', () => {
   const autoState = {
     requestID: 'req-auto',
@@ -134,6 +139,7 @@ test('V2 TUI: MANUAL form creates lock and cleans up on settlement', async (t) =
   const mockContext = {
     options: { enabled: true, timeoutMs: 30, configDir: tempDir },
     location: { directory: tempDir },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) { eventHandlers.set(type, handler); return () => eventHandlers.delete(type); },
       session: {
@@ -194,6 +200,7 @@ test('V2 TUI: UNCLASSIFIED form sends remediation and creates draft lock', async
     options: { enabled: true, timeoutMs: 30, configDir: tempDir },
     location: { directory: tempDir },
     client: {
+      rpc: legacyOwnerRpc,
       session: {
         synthetic: async (req) => { prompts.push(req); return {}; },
       },
@@ -253,6 +260,7 @@ test('V2 TUI: deleting owning session clears manual form lock and remediated for
   const dispose = await v2Setup({
     options: { enabled: true, timeoutMs: 30, configDir: tempDir },
     location: { directory: tempDir },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) { eventHandlers.set(type, handler); return () => eventHandlers.delete(type); },
       session: {

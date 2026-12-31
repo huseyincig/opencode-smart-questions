@@ -12,6 +12,10 @@ import OpencodeSmartQuestions, {
 } from '../dist/index.js';
 import { setup } from '../dist/ui.js';
 
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: 'tui', engineID: 'legacy-test-host', sessions: [], history: [] }),
+});
+
 function tempDirectory(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-regression-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -65,6 +69,7 @@ async function setupV2Tui(t, options = {}, overrides = {}) {
     location: { directory },
     options: { enabled: true, timeoutMs: 10, configDir: directory, ...options },
     client: {
+      rpc: legacyOwnerRpc,
       session: {
         async synthetic(req) {
           synthetics.push(req);
@@ -256,6 +261,7 @@ for (const phase of ['sync', 'reply', 'manual']) {
     const dispose = await setup({
       location: { directory },
       options: { timeoutMs: 20, configDir: directory },
+      client: { rpc: legacyOwnerRpc },
       data: {
         on(type, handler) { events.set(type, handler); return () => events.delete(type); },
         session: {
@@ -370,6 +376,7 @@ test('SQ-02: V2 TUI resolves per-session directory config via resolveConfig even
         return undefined;
       },
     },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) { events.set(type, handler); return () => events.delete(type); },
       session: {
@@ -497,6 +504,7 @@ test('SQ-04: V2 TUI bounds remediatedForms and sessionChains to 512 entries via 
     location: { directory },
     options: { timeoutMs: 20, configDir: directory, maxUnclassifiedRemediations: 1 },
     client: {
+      rpc: legacyOwnerRpc,
       session: {
         async synthetic(payload) {
           sentPrompts.push(payload.sessionID);

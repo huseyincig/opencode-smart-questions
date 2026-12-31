@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "smart-questions"
+name = "Smart Questions"
+version = "2.0.0"
+contract = "1.23"
+entry = "init.js"
+capabilities = ["server-rpc"]
+os = ["windows", "macos", "linux", "web"]

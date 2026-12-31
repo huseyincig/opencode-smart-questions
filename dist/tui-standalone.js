@@ -7,8 +7,6 @@ import { insertNode as _$insertNode } from "@opentui/solid";
 import { insert as _$insert } from "@opentui/solid";
 import { setProp as _$setProp } from "@opentui/solid";
 import { createElement as _$createElement } from "@opentui/solid";
-import fs3 from "node:fs";
-import path3 from "node:path";
 import { Show, createMemo, createSignal } from "solid-js";
 import { Plugin as OpenCodeV2Tui } from "@opencode/plugin/tui";
 
@@ -81,7 +79,9 @@ function recordSmartQuestionDecision(record) {
     status: record.status,
     ...record.reason ? { reason: record.reason } : {},
     ...record.matchedMarker ? { matchedMarker: record.matchedMarker } : {},
+    ...record.reasonCode ? { reasonCode: record.reasonCode } : {},
     ...typeof record.timeoutMs === "number" ? { timeoutMs: record.timeoutMs } : {},
+    ...record.directory ? { directory: record.directory } : {},
     timestamp: typeof record.timestamp === "number" ? record.timestamp : Date.now()
   });
   while (store.length > MAX_DECISION_HISTORY) {
@@ -636,341 +636,6 @@ function computeQuestionFingerprint(questions) {
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex").slice(0, 24);
 }
 
-// src/draft-guard.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
-import { randomUUID } from "node:crypto";
-function resolveLockPath(configDir, requestID) {
-  const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
-  const safeRequestID = encodeURIComponent(typeof requestID === "string" ? requestID : "unknown");
-  return path2.join(opencodeDir, `.sq-draft-${safeRequestID}`);
-}
-function canUseDraftCoordination(configDir, dbg) {
-  const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
-  const probePath = path2.join(opencodeDir, `.sq-draft-probe-${randomUUID()}`);
-  try {
-    fs2.mkdirSync(opencodeDir, { recursive: true });
-    fs2.writeFileSync(probePath, "", { encoding: "utf8", flag: "wx", mode: 384 });
-    fs2.unlinkSync(probePath);
-    return true;
-  } catch (error) {
-    try {
-      fs2.unlinkSync(probePath);
-    } catch {
-    }
-    dbg?.(`draft coordination unavailable code=${diagnosticErrorCode(error)}`);
-    return false;
-  }
-}
-function deleteLockfile(lockPath, dbg) {
-  try {
-    if (typeof lockPath === "string" && fs2.existsSync(lockPath)) {
-      fs2.unlinkSync(lockPath);
-      dbg?.(`deleted lockfile file=${path2.basename(lockPath)}`);
-    }
-  } catch (err) {
-    const errCode = err?.code;
-    if (errCode !== "ENOENT") {
-      dbg?.(`failed to delete lockfile file=${typeof lockPath === "string" ? path2.basename(lockPath) : "unknown"} code=${diagnosticErrorCode(err)}`);
-    }
-  }
-}
-function cleanupStaleDrafts(configDir, timeoutMs, dbg) {
-  try {
-    const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
-    if (!fs2.existsSync(opencodeDir)) {
-      return;
-    }
-    const effectiveTimeout = typeof timeoutMs === "number" && timeoutMs >= 0 ? timeoutMs : DEFAULT_CONFIG.timeoutMs;
-    const staleThresholdMs = Math.max(
-      effectiveTimeout * 4,
-      DEFAULT_CONFIG.timeoutMs * 4
-    );
-    const now = Date.now();
-    const entries = fs2.readdirSync(opencodeDir);
-    for (const entry of entries) {
-      if (!entry.startsWith(".sq-draft-")) {
-        continue;
-      }
-      const fullPath = path2.join(opencodeDir, entry);
-      try {
-        const stat = fs2.statSync(fullPath);
-        if (!stat.isFile()) {
-          continue;
-        }
-        const ageMs = now - stat.mtimeMs;
-        if (ageMs > staleThresholdMs) {
-          fs2.unlinkSync(fullPath);
-          dbg?.(
-            `cleanupStaleDrafts: deleted stale draft ${entry} (age=${Math.round(ageMs)}ms > threshold=${staleThresholdMs}ms)`
-          );
-        }
-      } catch (fileErr) {
-        dbg?.(
-          `cleanupStaleDrafts: error processing ${entry} code=${diagnosticErrorCode(fileErr)}`
-        );
-      }
-    }
-  } catch (err) {
-    dbg?.(`cleanupStaleDrafts: unexpected error code=${diagnosticErrorCode(err)}`);
-  }
-}
-
-// src/form-adapter.ts
-function prepareV2FormFields(fields) {
-  const questions = [];
-  const selectableFields = [];
-  const seenKeys = /* @__PURE__ */ new Set();
-  for (let i = 0; i < fields.length; i++) {
-    const field = fields[i];
-    if (!field) {
-      return { ok: false, reason: `Form field ${i + 1} is missing`, questions };
-    }
-    if (field.hidden === true || field.when !== void 0 && (!Array.isArray(field.when) || field.when.length > 0)) {
-      return {
-        ok: false,
-        reason: `Form field ${i + 1} (${field.key ?? "unknown"}) is hidden or conditional`,
-        questions
-      };
-    }
-    const isStringChoice = field.type === "string" && Array.isArray(field.options) && field.options.length > 0;
-    const isMultiChoice = field.type === "multiselect" && Array.isArray(field.options) && field.options.length > 0;
-    if (!isStringChoice && !isMultiChoice) {
-      return {
-        ok: false,
-        reason: `Form field ${i + 1} (${field.key ?? "unknown"}) is not a supported selectable field`,
-        questions
-      };
-    }
-    if (typeof field.key !== "string" || !field.key || seenKeys.has(field.key)) {
-      return { ok: false, reason: `Form field ${i + 1} has a missing or duplicate key`, questions };
-    }
-    seenKeys.add(field.key);
-    if (isMultiChoice) {
-      const constraints = [field.minItems, field.maxItems].filter(
-        (value) => value !== void 0
-      );
-      if (constraints.some((value) => !Number.isInteger(value) || value < 0) || field.minItems !== void 0 && field.maxItems !== void 0 && field.minItems > field.maxItems) {
-        return {
-          ok: false,
-          reason: `Form field ${i + 1} has invalid multiselect item constraints`,
-          questions
-        };
-      }
-    }
-    const fieldOptions = field.options;
-    if (fieldOptions.some(
-      (option) => !option || typeof option.value !== "string" || typeof option.label !== "string"
-    )) {
-      return {
-        ok: false,
-        reason: `Form field ${i + 1} contains an invalid option`,
-        questions
-      };
-    }
-    const mappedOptions = fieldOptions.map((option) => ({
-      label: option.label,
-      value: option.value,
-      ...typeof option.description === "string" ? { description: option.description } : {}
-    }));
-    questions.push({
-      question: field.description ?? field.title ?? field.key,
-      header: field.title ?? field.key,
-      key: field.key,
-      options: mappedOptions,
-      multiple: isMultiChoice
-    });
-    selectableFields.push({
-      key: field.key,
-      multiple: isMultiChoice,
-      options: fieldOptions,
-      ...isMultiChoice && field.minItems !== void 0 ? { minItems: field.minItems } : {},
-      ...isMultiChoice && field.maxItems !== void 0 ? { maxItems: field.maxItems } : {}
-    });
-  }
-  return { ok: true, questions, selectableFields };
-}
-function classifyV2Form(form, markers = DEFAULT_CONFIG.recommendedMarkers, manualMarkers = DEFAULT_MANUAL_MARKERS, handoff, options) {
-  if (!form || !Array.isArray(form.fields) || form.fields.length === 0) {
-    if (options?.unsupportedFieldPolicy === "manual") {
-      return {
-        status: "manual",
-        reason: "Form has no fields",
-        questions: [],
-        matchedMarker: "[SQ:unsupported]"
-      };
-    }
-    return { status: "unclassified", reason: "Form has no fields", questions: [], unsupported: true };
-  }
-  const manMarkers = normalizeParamMarkers(manualMarkers);
-  const manualPatterns = options?.manualOnPatterns ?? DEFAULT_MANUAL_ON_PATTERNS;
-  const formTexts = [];
-  if (typeof form.title === "string") formTexts.push(form.title);
-  if (typeof form.description === "string") formTexts.push(form.description);
-  if (form.metadata && typeof form.metadata === "object") {
-    const metaMessage = form.metadata.message;
-    const metaDescription = form.metadata.description;
-    if (typeof metaMessage === "string") formTexts.push(metaMessage);
-    if (typeof metaDescription === "string") formTexts.push(metaDescription);
-  }
-  let formExplicitlyManual = false;
-  let matchedManualMarker;
-  for (const text of formTexts) {
-    const normalized = text.normalize("NFC");
-    for (const marker of manMarkers) {
-      if (normalized.includes(marker.normalize("NFC"))) {
-        formExplicitlyManual = true;
-        matchedManualMarker = marker;
-        break;
-      }
-    }
-    if (formExplicitlyManual) break;
-    if (/\[SQ_DECISION:(?:v1\][\s\S]*?mode=)?manual/iu.test(normalized)) {
-      formExplicitlyManual = true;
-      matchedManualMarker = "[SQ:manual]";
-      break;
-    }
-    if (Array.isArray(manualPatterns) && manualPatterns.length > 0) {
-      const lower = normalized.toLowerCase();
-      for (const pattern of manualPatterns) {
-        if (typeof pattern !== "string" || !pattern.trim()) continue;
-        if (lower.includes(pattern.trim().normalize("NFC").toLowerCase())) {
-          formExplicitlyManual = true;
-          matchedManualMarker = pattern.trim();
-          break;
-        }
-      }
-    }
-    if (formExplicitlyManual) break;
-  }
-  const prepared = prepareV2FormFields(form.fields);
-  if (!prepared.ok) {
-    if (options?.unsupportedFieldPolicy === "manual") {
-      return {
-        status: "manual",
-        reason: prepared.reason,
-        questions: prepared.questions,
-        matchedMarker: "[SQ:unsupported]"
-      };
-    }
-    return {
-      status: "unclassified",
-      reason: prepared.reason,
-      questions: prepared.questions,
-      unsupported: true
-    };
-  }
-  const { questions, selectableFields } = prepared;
-  if (formExplicitlyManual && !options?.allowFallbackOnManual) {
-    return {
-      status: "manual",
-      reason: "Form title or description is explicitly classified as manual",
-      questions,
-      matchedMarker: matchedManualMarker
-    };
-  }
-  const classification = classifyQuestions(questions, markers, manualMarkers, handoff, options);
-  if (classification.status === "manual") {
-    return {
-      status: "manual",
-      reason: classification.reason,
-      questions,
-      matchedMarker: classification.matchedMarker
-    };
-  }
-  if (classification.status === "unclassified") {
-    return {
-      status: "unclassified",
-      reason: classification.reason,
-      questions
-    };
-  }
-  const answer = {};
-  for (let i = 0; i < selectableFields.length; i++) {
-    const field = selectableFields[i];
-    if (!field) {
-      return { status: "unclassified", reason: `Missing normalized field ${i + 1}`, questions };
-    }
-    const selectedLabels = classification.answers[i] ?? [];
-    const selectedValues = selectedLabels.map((label) => {
-      const matchingOptions = field.options.filter((candidate) => candidate.label === label);
-      return matchingOptions.length === 1 ? matchingOptions[0]?.value : void 0;
-    });
-    if (selectedValues.length !== selectedLabels.length || selectedValues.some((value) => typeof value !== "string")) {
-      return {
-        status: "unclassified",
-        reason: `Could not map recommended labels to values for field ${field.key}`,
-        questions
-      };
-    }
-    if (field.multiple) {
-      if (field.minItems !== void 0 && selectedValues.length < field.minItems) {
-        return {
-          status: "unclassified",
-          reason: `Recommended selections for field ${field.key} do not satisfy minItems`,
-          questions
-        };
-      }
-      if (field.maxItems !== void 0 && selectedValues.length > field.maxItems) {
-        return {
-          status: "unclassified",
-          reason: `Recommended selections for field ${field.key} exceed maxItems`,
-          questions
-        };
-      }
-      Object.defineProperty(answer, field.key, { value: selectedValues, enumerable: true, writable: true, configurable: true });
-    } else {
-      const value = selectedValues[0];
-      if (typeof value !== "string") {
-        return {
-          status: "unclassified",
-          reason: `Missing recommendation value for field ${field.key}`,
-          questions
-        };
-      }
-      Object.defineProperty(answer, field.key, { value, enumerable: true, writable: true, configurable: true });
-    }
-  }
-  return {
-    status: "auto",
-    answer,
-    detection: {
-      ok: true,
-      answers: classification.answers,
-      recommendedOptions: classification.recommendedOptions,
-      matchedMarker: classification.matchedMarker
-    },
-    questions
-  };
-}
-
-// src/backend.ts
-var SQ_REMEDIATION_HEADER = "[Smart Questions protocol remediation]";
-function buildUnclassifiedRemediationPrompt(primaryMarker = "[SQ:recommended]", manualMarker = "[SQ:manual]") {
-  const recMarker = typeof primaryMarker === "string" && primaryMarker ? primaryMarker : "[SQ:recommended]";
-  return [
-    SQ_REMEDIATION_HEADER,
-    "",
-    "This selectable question is unclassified.",
-    "",
-    "Do not leave a root-agent selectable question waiting indefinitely.",
-    "",
-    "Either:",
-    "",
-    "1. mark the safest/recommended option with the canonical",
-    `   ${recMarker}`,
-    "   token so Smart Questions can continue automatically,",
-    "",
-    "or",
-    "",
-    "2. explicitly classify the question as manual approval using",
-    `   the Smart Questions manual-decision protocol (${manualMarker}) when human`,
-    "   approval is genuinely required.",
-    "",
-    "Do not ask the same unclassified question again."
-  ].join("\n");
-}
-
 // src/session-scope.ts
 function isAutomationSessionID(sessionID) {
   return typeof sessionID === "string" && /^ses_aut_/i.test(sessionID.trim());
@@ -998,6 +663,7 @@ function classifySessionScope(value) {
   }
   const parentID = session.parentID ?? session.parentId;
   if (typeof parentID === "string") {
+    if (isAutomationSessionID(parentID)) return "automation";
     return parentID.trim() ? "child" : "root";
   }
   if (parentID === void 0 || parentID === null) {
@@ -1013,9 +679,36 @@ function isEligibleSessionScope(scope, includeSubagents = false) {
 function isEligibleSessionInfo(value, includeSubagents = false) {
   return isEligibleSessionScope(classifySessionScope(value), includeSubagents);
 }
+var MAX_ANCESTOR_DEPTH = 8;
+async function resolveSessionLineage(value, getSession) {
+  const scope = classifySessionScope(value);
+  if (scope !== "child") return scope;
+  let session = unwrapSessionInfo(value);
+  const seen = /* @__PURE__ */ new Set();
+  for (let depth = 0; depth < MAX_ANCESTOR_DEPTH; depth++) {
+    const id = session.id ?? session.sessionID;
+    const parentID = String(session.parentID ?? session.parentId);
+    if (parentID === id) return "child";
+    if (seen.has(parentID)) return "unknown";
+    seen.add(id);
+    let parent;
+    try {
+      parent = await getSession(parentID);
+    } catch {
+      return "unknown";
+    }
+    const parentScope = classifySessionScope(parent);
+    if (parentScope === "root") return "child";
+    if (parentScope !== "child") return parentScope;
+    session = unwrapSessionInfo(parent);
+  }
+  return "unknown";
+}
 
 // src/bridge.ts
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import { types } from "node:util";
 var MESH_VERSION = 2;
 var MESH_SYMBOL = Symbol.for("opencode.mesh.v2");
@@ -1109,6 +802,22 @@ function ownData(obj, key) {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
   return desc && "value" in desc ? desc.value : void 0;
 }
+function canonicalMeshDirectory(directory) {
+  if (typeof directory !== "string" || !directory.trim() || directory.includes("\0")) {
+    return "*";
+  }
+  const trimmed = directory.trim();
+  if (!isAbsolute(trimmed)) return "*";
+  try {
+    return realpathSync(trimmed);
+  } catch {
+    try {
+      return resolvePath(trimmed);
+    } catch {
+      return "*";
+    }
+  }
+}
 function setBoundedMap(map, key, value, max = MAX_BOUNDED_SESSIONS) {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
@@ -1184,7 +893,7 @@ var SYNTHETIC_MESH_KINDS = [
 ];
 function stampMeshMetadata(sessionID, options, base = {}) {
   const state = getMeshState();
-  const token = randomUUID2();
+  const token = randomUUID();
   const sID = String(sessionID || "global");
   const isSynthetic = options.synthetic ?? (options.kind === "remediation" || options.kind === "visible" || options.kind === "handoff" || options.kind === "wake" || options.kind === "delegation");
   let sessionTokens = state.provenanceBySession.get(sID);
@@ -1747,6 +1456,9 @@ function getHandoffState() {
   if (!(state.remediatedFormsById instanceof Map)) {
     state.remediatedFormsById = /* @__PURE__ */ new Map();
   }
+  if (!(state.expiredHandoffIds instanceof Set)) {
+    state.expiredHandoffIds = /* @__PURE__ */ new Set();
+  }
   if (state.consumedHandoffIds instanceof Set && state.consumedHandoffIds.size > 0) {
     const now = Date.now();
     for (const id of state.consumedHandoffIds) {
@@ -1768,11 +1480,21 @@ function pruneClosedHandoffs(state, now = Date.now()) {
     state.closedHandoffIds.delete(oldest);
   }
 }
-function closeHandoffId(state, handoffId, now = Date.now()) {
+function closeHandoffId(state, handoffId, now = Date.now(), expired = false) {
   pruneClosedHandoffs(state, now);
   state.closedHandoffIds.delete(handoffId);
   state.closedHandoffIds.set(handoffId, now);
   pruneClosedHandoffs(state, now);
+  const expiredIds = state.expiredHandoffIds;
+  expiredIds.delete(handoffId);
+  if (!expired) return;
+  expiredIds.add(handoffId);
+  while (expiredIds.size > MAX_CLOSED_HANDOFF_IDS) {
+    expiredIds.delete(expiredIds.values().next().value);
+  }
+}
+function isHandoffExpired(handoffId) {
+  return getHandoffState().expiredHandoffIds.has(handoffId);
 }
 function boundActiveHandoffs(state, now = Date.now()) {
   while (state.activeHandoffsBySession.size > MAX_ACTIVE_HANDOFFS) {
@@ -1781,7 +1503,7 @@ function boundActiveHandoffs(state, now = Date.now()) {
     const oldest = state.activeHandoffsBySession.get(oldestSessionID);
     state.activeHandoffsBySession.delete(oldestSessionID);
     if (oldest?.handoff.handoffId) {
-      closeHandoffId(state, oldest.handoff.handoffId, now);
+      closeHandoffId(state, oldest.handoff.handoffId, now, true);
     }
   }
 }
@@ -1812,7 +1534,7 @@ function getActiveHandoff(sessionID, maxAgeMs = DEFAULT_HANDOFF_TTL_MS) {
   const age = Date.now() - entry.createdAt;
   if (age > maxAgeMs) {
     state.activeHandoffsBySession.delete(sID);
-    closeHandoffId(state, entry.handoff.handoffId);
+    closeHandoffId(state, entry.handoff.handoffId, Date.now(), true);
     return void 0;
   }
   return entry.handoff;
@@ -1858,6 +1580,544 @@ function unmarkFormRemediated(formID) {
   getHandoffState().remediatedFormsById?.delete(formID);
 }
 
+// src/rpc.ts
+var SMART_QUESTIONS_RPC_ID = "opencode-smart-questions";
+var ID_SCHEMA = { type: "string", minLength: 1, maxLength: 256 };
+var COUNT_SCHEMA = { type: "integer", minimum: 0 };
+var CANCEL_REASON_SCHEMA = { type: "string", enum: ["keypress", "paste", "gui", "command"] };
+var DECISION_SCHEMA = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["auto", "manual", "unclassified", "unsupported"] },
+    recommended: { type: "array", items: { type: "string" } },
+    reason: { type: "string" }
+  },
+  required: ["status", "recommended"],
+  additionalProperties: false
+};
+var CHOICE_SCHEMA = {
+  type: "object",
+  properties: {
+    question: { type: "string" },
+    labels: { type: "array", items: { type: "string" } },
+    description: { type: "string" }
+  },
+  required: ["question", "labels"],
+  additionalProperties: false
+};
+var REASON_CODE_SCHEMA = { type: "string", maxLength: 128 };
+var DECISION_HISTORY_SCHEMA = {
+  type: "object",
+  properties: {
+    formID: ID_SCHEMA,
+    sessionID: ID_SCHEMA,
+    status: { type: "string" },
+    reasonCode: REASON_CODE_SCHEMA,
+    timestamp: { type: "number", minimum: 0 }
+  },
+  required: ["formID", "sessionID", "status", "timestamp"],
+  additionalProperties: false
+};
+var FORM_STATE_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string", maxLength: 200 },
+    choices: { type: "array", items: CHOICE_SCHEMA },
+    agentName: { type: "string", maxLength: 128 },
+    reasonCode: REASON_CODE_SCHEMA,
+    sessionID: ID_SCHEMA,
+    formID: ID_SCHEMA,
+    generation: COUNT_SCHEMA,
+    phase: {
+      type: "string",
+      enum: [
+        "evaluating",
+        "countdown",
+        "submitting",
+        "manual",
+        "unclassified",
+        "cancelled",
+        "replied",
+        "error"
+      ]
+    },
+    decision: DECISION_SCHEMA,
+    timeoutMs: { type: "number", minimum: 0 },
+    deadlineAt: { type: "number", minimum: 0 },
+    remainingMs: { type: "number", minimum: 0 },
+    cancelReason: CANCEL_REASON_SCHEMA,
+    errorCode: { type: "string" }
+  },
+  required: ["sessionID", "formID", "generation", "phase"],
+  additionalProperties: false
+};
+var SESSION_SNAPSHOT_SCHEMA = {
+  type: "object",
+  properties: {
+    engineID: ID_SCHEMA,
+    sessionID: ID_SCHEMA,
+    revision: COUNT_SCHEMA,
+    state: { anyOf: [FORM_STATE_SCHEMA, { type: "null" }] }
+  },
+  required: ["engineID", "sessionID", "revision", "state"],
+  additionalProperties: false
+};
+var SMART_QUESTIONS_RPC_DEFINITION = {
+  id: SMART_QUESTIONS_RPC_ID,
+  methods: {
+    getState: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: ID_SCHEMA,
+          historyLimit: { type: "integer", minimum: 0, maximum: 50, default: 0 }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          owner: { type: "string", enum: ["server", "tui"] },
+          engineID: ID_SCHEMA,
+          sessions: { type: "array", items: SESSION_SNAPSHOT_SCHEMA },
+          history: { type: "array", items: DECISION_HISTORY_SCHEMA, maxItems: 50 }
+        },
+        required: ["owner", "engineID", "sessions", "history"],
+        additionalProperties: false
+      }
+    },
+    cancel: {
+      input: {
+        type: "object",
+        properties: { formID: ID_SCHEMA, sessionID: ID_SCHEMA, reason: CANCEL_REASON_SCHEMA },
+        required: ["formID", "reason"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          outcome: {
+            type: "string",
+            enum: ["cancelled", "already_cancelled", "too_late", "not_found"]
+          }
+        },
+        required: ["outcome"],
+        additionalProperties: false
+      }
+    },
+    replyNow: {
+      input: {
+        type: "object",
+        properties: { sessionID: ID_SCHEMA, formID: ID_SCHEMA, generation: COUNT_SCHEMA },
+        required: ["sessionID", "formID", "generation"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          outcome: {
+            type: "string",
+            enum: [
+              "replied",
+              "stale_generation",
+              "not_pending",
+              "cancelled",
+              "not_eligible",
+              "failed"
+            ]
+          }
+        },
+        required: ["outcome"],
+        additionalProperties: false
+      }
+    },
+    getConfig: {
+      input: {
+        type: "object",
+        properties: { sessionID: ID_SCHEMA },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+          timeoutMs: { type: "number", minimum: 0 },
+          includeSubagents: { type: "boolean" },
+          unclassifiedQuestionPolicy: { type: "string" },
+          unsupportedFieldPolicy: { type: "string" },
+          guidanceMode: { type: "string" },
+          maxUnclassifiedRemediations: COUNT_SCHEMA,
+          fallbackToFirstOption: { type: "boolean" },
+          fallbackOnManual: { type: "boolean" },
+          recommendedMarkerCount: COUNT_SCHEMA,
+          manualMarkerCount: COUNT_SCHEMA,
+          manualPatternCount: COUNT_SCHEMA
+        },
+        required: [
+          "enabled",
+          "timeoutMs",
+          "includeSubagents",
+          "unclassifiedQuestionPolicy",
+          "unsupportedFieldPolicy",
+          "guidanceMode",
+          "maxUnclassifiedRemediations",
+          "fallbackToFirstOption",
+          "fallbackOnManual",
+          "recommendedMarkerCount",
+          "manualMarkerCount",
+          "manualPatternCount"
+        ],
+        additionalProperties: false
+      }
+    }
+  },
+  events: {
+    updated: { schema: SESSION_SNAPSHOT_SCHEMA }
+  }
+};
+
+// src/tui-host.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
+
+// src/draft-guard.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { randomUUID as randomUUID2 } from "node:crypto";
+function resolveLockPath(configDir, requestID) {
+  const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
+  const safeRequestID = encodeURIComponent(typeof requestID === "string" ? requestID : "unknown");
+  return path2.join(opencodeDir, `.sq-draft-${safeRequestID}`);
+}
+function canUseDraftCoordination(configDir, dbg) {
+  const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
+  const probePath = path2.join(opencodeDir, `.sq-draft-probe-${randomUUID2()}`);
+  try {
+    fs2.mkdirSync(opencodeDir, { recursive: true });
+    fs2.writeFileSync(probePath, "", { encoding: "utf8", flag: "wx", mode: 384 });
+    fs2.unlinkSync(probePath);
+    return true;
+  } catch (error) {
+    try {
+      fs2.unlinkSync(probePath);
+    } catch {
+    }
+    dbg?.(`draft coordination unavailable code=${diagnosticErrorCode(error)}`);
+    return false;
+  }
+}
+function deleteLockfile(lockPath, dbg) {
+  try {
+    if (typeof lockPath === "string" && fs2.existsSync(lockPath)) {
+      fs2.unlinkSync(lockPath);
+      dbg?.(`deleted lockfile file=${path2.basename(lockPath)}`);
+    }
+  } catch (err) {
+    const errCode = err?.code;
+    if (errCode !== "ENOENT") {
+      dbg?.(`failed to delete lockfile file=${typeof lockPath === "string" ? path2.basename(lockPath) : "unknown"} code=${diagnosticErrorCode(err)}`);
+    }
+  }
+}
+function cleanupStaleDrafts(configDir, timeoutMs, dbg) {
+  try {
+    const opencodeDir = typeof configDir === "string" && configDir || path2.resolve(process.cwd(), ".opencode");
+    if (!fs2.existsSync(opencodeDir)) {
+      return;
+    }
+    const effectiveTimeout = typeof timeoutMs === "number" && timeoutMs >= 0 ? timeoutMs : DEFAULT_CONFIG.timeoutMs;
+    const staleThresholdMs = Math.max(
+      effectiveTimeout * 4,
+      DEFAULT_CONFIG.timeoutMs * 4
+    );
+    const now = Date.now();
+    const entries = fs2.readdirSync(opencodeDir);
+    for (const entry of entries) {
+      if (!entry.startsWith(".sq-draft-")) {
+        continue;
+      }
+      const fullPath = path2.join(opencodeDir, entry);
+      try {
+        const stat = fs2.statSync(fullPath);
+        if (!stat.isFile()) {
+          continue;
+        }
+        const ageMs = now - stat.mtimeMs;
+        if (ageMs > staleThresholdMs) {
+          fs2.unlinkSync(fullPath);
+          dbg?.(
+            `cleanupStaleDrafts: deleted stale draft ${entry} (age=${Math.round(ageMs)}ms > threshold=${staleThresholdMs}ms)`
+          );
+        }
+      } catch (fileErr) {
+        dbg?.(
+          `cleanupStaleDrafts: error processing ${entry} code=${diagnosticErrorCode(fileErr)}`
+        );
+      }
+    }
+  } catch (err) {
+    dbg?.(`cleanupStaleDrafts: unexpected error code=${diagnosticErrorCode(err)}`);
+  }
+}
+
+// src/engine.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+
+// src/backend.ts
+var SQ_REMEDIATION_HEADER = "[Smart Questions protocol remediation]";
+function buildUnclassifiedRemediationPrompt(primaryMarker = "[SQ:recommended]", manualMarker = "[SQ:manual]") {
+  const recMarker = typeof primaryMarker === "string" && primaryMarker ? primaryMarker : "[SQ:recommended]";
+  return [
+    SQ_REMEDIATION_HEADER,
+    "",
+    "This selectable question is unclassified.",
+    "",
+    "Do not leave a root-agent selectable question waiting indefinitely.",
+    "",
+    "Either:",
+    "",
+    "1. mark the safest/recommended option with the canonical",
+    `   ${recMarker}`,
+    "   token so Smart Questions can continue automatically,",
+    "",
+    "or",
+    "",
+    "2. explicitly classify the question as manual approval using",
+    `   the Smart Questions manual-decision protocol (${manualMarker}) when human`,
+    "   approval is genuinely required.",
+    "",
+    "Do not ask the same unclassified question again."
+  ].join("\n");
+}
+
+// src/form-adapter.ts
+function prepareV2FormFields(fields) {
+  const questions = [];
+  const selectableFields = [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (!field) {
+      return { ok: false, reason: `Form field ${i + 1} is missing`, questions };
+    }
+    if (field.hidden === true || field.when !== void 0 && (!Array.isArray(field.when) || field.when.length > 0)) {
+      return {
+        ok: false,
+        reason: `Form field ${i + 1} (${field.key ?? "unknown"}) is hidden or conditional`,
+        questions
+      };
+    }
+    const isStringChoice = field.type === "string" && Array.isArray(field.options) && field.options.length > 0;
+    const isMultiChoice = field.type === "multiselect" && Array.isArray(field.options) && field.options.length > 0;
+    if (!isStringChoice && !isMultiChoice) {
+      return {
+        ok: false,
+        reason: `Form field ${i + 1} (${field.key ?? "unknown"}) is not a supported selectable field`,
+        questions
+      };
+    }
+    if (typeof field.key !== "string" || !field.key || seenKeys.has(field.key)) {
+      return { ok: false, reason: `Form field ${i + 1} has a missing or duplicate key`, questions };
+    }
+    seenKeys.add(field.key);
+    if (isMultiChoice) {
+      const constraints = [field.minItems, field.maxItems].filter(
+        (value) => value !== void 0
+      );
+      if (constraints.some((value) => !Number.isInteger(value) || value < 0) || field.minItems !== void 0 && field.maxItems !== void 0 && field.minItems > field.maxItems) {
+        return {
+          ok: false,
+          reason: `Form field ${i + 1} has invalid multiselect item constraints`,
+          questions
+        };
+      }
+    }
+    const fieldOptions = field.options;
+    if (fieldOptions.some(
+      (option) => !option || typeof option.value !== "string" || typeof option.label !== "string"
+    )) {
+      return {
+        ok: false,
+        reason: `Form field ${i + 1} contains an invalid option`,
+        questions
+      };
+    }
+    const mappedOptions = fieldOptions.map((option) => ({
+      label: option.label,
+      value: option.value,
+      ...typeof option.description === "string" ? { description: option.description } : {}
+    }));
+    questions.push({
+      question: field.description ?? field.title ?? field.key,
+      header: field.title ?? field.key,
+      key: field.key,
+      options: mappedOptions,
+      multiple: isMultiChoice
+    });
+    selectableFields.push({
+      key: field.key,
+      multiple: isMultiChoice,
+      options: fieldOptions,
+      ...isMultiChoice && field.minItems !== void 0 ? { minItems: field.minItems } : {},
+      ...isMultiChoice && field.maxItems !== void 0 ? { maxItems: field.maxItems } : {}
+    });
+  }
+  return { ok: true, questions, selectableFields };
+}
+function classifyV2Form(form, markers = DEFAULT_CONFIG.recommendedMarkers, manualMarkers = DEFAULT_MANUAL_MARKERS, handoff, options) {
+  if (!form || !Array.isArray(form.fields) || form.fields.length === 0) {
+    if (options?.unsupportedFieldPolicy === "manual") {
+      return {
+        status: "manual",
+        reason: "Form has no fields",
+        questions: [],
+        matchedMarker: "[SQ:unsupported]"
+      };
+    }
+    return { status: "unclassified", reason: "Form has no fields", questions: [], unsupported: true };
+  }
+  const manMarkers = normalizeParamMarkers(manualMarkers);
+  const manualPatterns = options?.manualOnPatterns ?? DEFAULT_MANUAL_ON_PATTERNS;
+  const formTexts = [];
+  if (typeof form.title === "string") formTexts.push(form.title);
+  if (typeof form.description === "string") formTexts.push(form.description);
+  if (form.metadata && typeof form.metadata === "object") {
+    const metaMessage = form.metadata.message;
+    const metaDescription = form.metadata.description;
+    if (typeof metaMessage === "string") formTexts.push(metaMessage);
+    if (typeof metaDescription === "string") formTexts.push(metaDescription);
+  }
+  let formExplicitlyManual = false;
+  let matchedManualMarker;
+  for (const text of formTexts) {
+    const normalized = text.normalize("NFC");
+    for (const marker of manMarkers) {
+      if (normalized.includes(marker.normalize("NFC"))) {
+        formExplicitlyManual = true;
+        matchedManualMarker = marker;
+        break;
+      }
+    }
+    if (formExplicitlyManual) break;
+    if (/\[SQ_DECISION:(?:v1\][\s\S]*?mode=)?manual/iu.test(normalized)) {
+      formExplicitlyManual = true;
+      matchedManualMarker = "[SQ:manual]";
+      break;
+    }
+    if (Array.isArray(manualPatterns) && manualPatterns.length > 0) {
+      const lower = normalized.toLowerCase();
+      for (const pattern of manualPatterns) {
+        if (typeof pattern !== "string" || !pattern.trim()) continue;
+        if (lower.includes(pattern.trim().normalize("NFC").toLowerCase())) {
+          formExplicitlyManual = true;
+          matchedManualMarker = pattern.trim();
+          break;
+        }
+      }
+    }
+    if (formExplicitlyManual) break;
+  }
+  const prepared = prepareV2FormFields(form.fields);
+  if (!prepared.ok) {
+    if (options?.unsupportedFieldPolicy === "manual") {
+      return {
+        status: "manual",
+        reason: prepared.reason,
+        questions: prepared.questions,
+        matchedMarker: "[SQ:unsupported]"
+      };
+    }
+    return {
+      status: "unclassified",
+      reason: prepared.reason,
+      questions: prepared.questions,
+      unsupported: true
+    };
+  }
+  const { questions, selectableFields } = prepared;
+  if (formExplicitlyManual && !options?.allowFallbackOnManual) {
+    return {
+      status: "manual",
+      reason: "Form title or description is explicitly classified as manual",
+      questions,
+      matchedMarker: matchedManualMarker
+    };
+  }
+  const classification = classifyQuestions(questions, markers, manualMarkers, handoff, options);
+  if (classification.status === "manual") {
+    return {
+      status: "manual",
+      reason: classification.reason,
+      questions,
+      matchedMarker: classification.matchedMarker
+    };
+  }
+  if (classification.status === "unclassified") {
+    return {
+      status: "unclassified",
+      reason: classification.reason,
+      questions
+    };
+  }
+  const answer = {};
+  for (let i = 0; i < selectableFields.length; i++) {
+    const field = selectableFields[i];
+    if (!field) {
+      return { status: "unclassified", reason: `Missing normalized field ${i + 1}`, questions };
+    }
+    const selectedLabels = classification.answers[i] ?? [];
+    const selectedValues = selectedLabels.map((label) => {
+      const matchingOptions = field.options.filter((candidate) => candidate.label === label);
+      return matchingOptions.length === 1 ? matchingOptions[0]?.value : void 0;
+    });
+    if (selectedValues.length !== selectedLabels.length || selectedValues.some((value) => typeof value !== "string")) {
+      return {
+        status: "unclassified",
+        reason: `Could not map recommended labels to values for field ${field.key}`,
+        questions
+      };
+    }
+    if (field.multiple) {
+      if (field.minItems !== void 0 && selectedValues.length < field.minItems) {
+        return {
+          status: "unclassified",
+          reason: `Recommended selections for field ${field.key} do not satisfy minItems`,
+          questions
+        };
+      }
+      if (field.maxItems !== void 0 && selectedValues.length > field.maxItems) {
+        return {
+          status: "unclassified",
+          reason: `Recommended selections for field ${field.key} exceed maxItems`,
+          questions
+        };
+      }
+      Object.defineProperty(answer, field.key, { value: selectedValues, enumerable: true, writable: true, configurable: true });
+    } else {
+      const value = selectedValues[0];
+      if (typeof value !== "string") {
+        return {
+          status: "unclassified",
+          reason: `Missing recommendation value for field ${field.key}`,
+          questions
+        };
+      }
+      Object.defineProperty(answer, field.key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return {
+    status: "auto",
+    answer,
+    detection: {
+      ok: true,
+      answers: classification.answers,
+      recommendedOptions: classification.recommendedOptions,
+      matchedMarker: classification.matchedMarker
+    },
+    questions
+  };
+}
+
 // src/view-model.ts
 function stripMarker(label, marker) {
   let strLabel = (typeof label === "string" ? label : String(label ?? "")).trim().normalize("NFC");
@@ -1894,41 +2154,1122 @@ function formatCountdown(totalSeconds) {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+// src/engine.ts
+var DEFAULT_GRACE_MS = 250;
+var MAX_TIMER_MS = 2147483647;
+var MAX_ENTRIES = 512;
+var REMEDIATION_LEASE_TTL_MS = 45e3;
+var MAX_EARLY_CANCELS = 128;
+var EARLY_CANCEL_TTL_MS = 6e4;
+var REGISTRY_SYMBOL = Symbol.for("opencode.smart-questions.engine.v1");
+var globalRegistry = globalThis;
+function getRegistry() {
+  return globalRegistry[REGISTRY_SYMBOL] ??= {
+    engineID: randomUUID3(),
+    generation: 0,
+    revision: 0,
+    seq: 0,
+    records: /* @__PURE__ */ new Map(),
+    tombstones: /* @__PURE__ */ new Map(),
+    sessions: /* @__PURE__ */ new Map(),
+    directories: /* @__PURE__ */ new Map(),
+    early: /* @__PURE__ */ new Map(),
+    chains: /* @__PURE__ */ new Map(),
+    remediated: /* @__PURE__ */ new Map(),
+    leases: /* @__PURE__ */ new Map()
+  };
+}
+function setCapped(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_ENTRIES) {
+    map.delete(map.keys().next().value);
+  }
+}
+var isActive = (record) => record.phase === "evaluating" || record.phase === "countdown" || record.phase === "submitting";
+function cleanText(text, config) {
+  let result = text;
+  const markers = [
+    ...config.recommendedMarkers ?? [],
+    ...config.manualMarkers ?? []
+  ].filter(Boolean);
+  for (const marker of markers.sort((a, b) => b.length - a.length)) {
+    result = result.replace(new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu"), "");
+  }
+  return result.replace(/\[SQ[_:][^\]]*\]/giu, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+function recommendedLabels(record, index) {
+  if (!record.detection?.ok) return [];
+  return (record.detection.answers[index] ?? []).map((label) => cleanText(stripMarker(label, record.config.recommendedMarkers), record.config)).filter(Boolean);
+}
+function toView(record) {
+  const config = record.config;
+  const view = {
+    sessionID: record.sessionID,
+    formID: record.formID,
+    generation: record.generation,
+    phase: record.phase,
+    timeoutMs: config.timeoutMs
+  };
+  const title = record.title ? cleanText(record.title, config).slice(0, 200) : "";
+  if (title) view.title = title;
+  if (record.agentName) view.agentName = record.agentName.slice(0, 128);
+  if (record.reasonCode) view.reasonCode = record.reasonCode.slice(0, 128);
+  if (record.cancelReason) view.cancelReason = record.cancelReason;
+  if (record.errorCode) view.errorCode = record.errorCode;
+  if (record.questions.length > 0) {
+    view.choices = record.questions.map((question, index) => {
+      const choice = {
+        question: cleanText(question.question ?? "", config),
+        labels: recommendedLabels(record, index)
+      };
+      const description = record.detection?.ok ? record.detection.recommendedOptions?.find(
+        (option) => record.detection?.ok ? record.detection.answers[index]?.includes(option.label) : false
+      )?.description : void 0;
+      if (description) choice.description = cleanText(description, config);
+      return choice;
+    });
+  }
+  if (record.decisionStatus) {
+    view.decision = {
+      status: record.decisionStatus,
+      recommended: record.decisionStatus === "auto" ? record.questions.flatMap((_question, index) => recommendedLabels(record, index)) : []
+    };
+    if (record.reasonCode) view.decision.reason = record.reasonCode;
+  }
+  if (record.deadlineAt !== void 0 && (record.phase === "countdown" || record.phase === "submitting")) {
+    view.deadlineAt = record.deadlineAt;
+    view.remainingMs = Math.max(0, record.deadlineAt - record.clock.now());
+  }
+  return view;
+}
+function sessionDirectory(sessionInfo) {
+  const info = sessionInfo;
+  const directory = info?.location?.directory ?? info?.directory;
+  return typeof directory === "string" && directory ? directory : void 0;
+}
+function manualReasonCode(marker, handoff) {
+  if (handoff?.autoSelect === "forbidden") return "handoff-forbidden";
+  if (marker === "[SQ:unsupported]") return "unsupported-field";
+  return marker && !marker.startsWith("[") ? "manual-pattern" : "manual-marker";
+}
+var canonical = (directory) => directory ? canonicalMeshDirectory(directory) : void 0;
+var systemClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle)
+};
+function createEngine(host, options = {}) {
+  const registry = getRegistry();
+  const clock = options.clock ?? systemClock;
+  const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
+  const self = {};
+  const arriving = /* @__PURE__ */ new Map();
+  const touched = /* @__PURE__ */ new Set();
+  let disposed = false;
+  const claimRoot = canonical(host.claimDirectory);
+  const isForeign = (directory) => Boolean(claimRoot && directory && directory !== claimRoot);
+  const sessionDirectoryOf = (sessionID) => sessionID ? registry.directories.get(sessionID) : void 0;
+  const isVisible = (sessionID) => !claimRoot || registry.directories.get(sessionID) === claimRoot;
+  const supersede = (formID, sessionID) => setCapped(registry.tombstones, formID, { sessionID, kind: "superseded" });
+  const keepManual = (record) => setCapped(registry.tombstones, record.formID, {
+    sessionID: record.sessionID,
+    kind: "manual",
+    held: {
+      reasonCode: record.reasonCode,
+      silent: record.silent,
+      questions: record.questions
+    }
+  });
+  const log = (config, message) => host.log?.(config, message);
+  const notify = (sessionID) => {
+    if (disposed) return;
+    registry.sessions.set(sessionID, ++registry.revision);
+    host.onChange?.(sessionID);
+  };
+  const touchSession = (sessionID) => {
+    registry.sessions.delete(sessionID);
+    registry.sessions.set(sessionID, registry.revision);
+    if (registry.sessions.size <= MAX_ENTRIES) return;
+    const busy = /* @__PURE__ */ new Set();
+    for (const record of registry.records.values()) {
+      if (isActive(record)) busy.add(record.sessionID);
+    }
+    for (const candidate of registry.sessions.keys()) {
+      if (registry.sessions.size <= MAX_ENTRIES) break;
+      if (candidate === sessionID || busy.has(candidate)) continue;
+      registry.sessions.delete(candidate);
+      registry.directories.delete(candidate);
+    }
+  };
+  const clearTimer = (record) => {
+    if (record.timer === void 0) return;
+    record.clock.clearTimeout(record.timer);
+    record.timer = void 0;
+  };
+  const removeRecord = (record) => {
+    clearTimer(record);
+    if (registry.records.get(record.formID) !== record) return;
+    registry.records.delete(record.formID);
+    host.draft?.release(record.formID);
+    record.notify(record.sessionID);
+  };
+  const trimRecords = () => {
+    if (registry.records.size <= MAX_ENTRIES) return;
+    for (const record of registry.records.values()) {
+      if (registry.records.size <= MAX_ENTRIES) break;
+      if (!isActive(record)) registry.records.delete(record.formID);
+    }
+  };
+  const isCurrent = (record) => !disposed && registry.records.get(record.formID) === record;
+  const releaseLease = (sessionID) => {
+    const lease = registry.leases.get(sessionID);
+    if (!lease) return;
+    registry.leases.delete(sessionID);
+    try {
+      lease.release();
+    } catch {
+    }
+  };
+  const holdLease = (sessionID, formID, ttlMs, reason, directory) => {
+    releaseLease(sessionID);
+    registry.leases.set(sessionID, {
+      formID,
+      owner: self,
+      release: host.acquireLease(sessionID, { ttlMs, reason, directory })
+    });
+    while (registry.leases.size > MAX_ENTRIES) {
+      releaseLease(registry.leases.keys().next().value);
+    }
+  };
+  const settleQuietly = (record, submitted = false) => {
+    setCapped(registry.tombstones, record.formID, {
+      sessionID: record.sessionID,
+      kind: "settled",
+      submitted,
+      quiet: true
+    });
+    if (registry.leases.get(record.sessionID)?.formID === record.formID) {
+      releaseLease(record.sessionID);
+    }
+    removeRecord(record);
+  };
+  const decide = (record, status, reasonCode) => {
+    recordSmartQuestionDecision({
+      formID: record.formID,
+      sessionID: record.sessionID,
+      status,
+      ...reasonCode ? { reasonCode } : {},
+      ...record.canonicalDirectory ? { directory: record.canonicalDirectory } : {},
+      timeoutMs: record.config.timeoutMs,
+      timestamp: clock.now()
+    });
+  };
+  const setPhase = (record, phase, reasonCode) => {
+    record.phase = phase;
+    record.reasonCode = reasonCode;
+  };
+  const fail = (record, errorCode) => {
+    clearTimer(record);
+    setPhase(record, "error", errorCode);
+    record.errorCode = errorCode;
+    host.draft?.release(record.formID);
+    record.notify(record.sessionID);
+  };
+  const submit = async (record) => {
+    const lost = () => {
+      if (registry.tombstones.get(record.formID)?.kind === "cancelled") return "cancelled";
+      return "not_pending";
+    };
+    if (!isCurrent(record) || record.phase !== "countdown" || !record.answer) return lost();
+    let pending;
+    try {
+      pending = await host.isPending(record.sessionID, record.formID, record.origin);
+    } catch (error) {
+      const tag = error?._tag;
+      if (tag === "FormNotFoundError" || tag === "SessionNotFoundError") {
+        pending = false;
+      } else {
+        if (!isCurrent(record) || record.phase !== "countdown") return lost();
+        log(record.config, `pending check failed form=${record.formID} code=${diagnosticErrorCode(error)}`);
+        fail(record, "pending-check-failed");
+        return "failed";
+      }
+    }
+    if (!isCurrent(record) || record.phase !== "countdown") return lost();
+    if (!pending) {
+      log(record.config, `skip reply form=${record.formID} reason=no longer pending`);
+      settleQuietly(record);
+      return "not_pending";
+    }
+    if (host.draft?.isHeld(record.formID)) {
+      log(record.config, `skip reply form=${record.formID} reason=draft lockfile present`);
+      clearTimer(record);
+      setPhase(record, "manual", "draft-held");
+      record.silent = true;
+      record.notify(record.sessionID);
+      return "not_eligible";
+    }
+    record.phase = "submitting";
+    clearTimer(record);
+    let call;
+    try {
+      call = host.reply(
+        { sessionID: record.sessionID, formID: record.formID, answer: record.answer },
+        record.origin
+      );
+    } catch (error) {
+      call = Promise.reject(error);
+    }
+    record.notify(record.sessionID);
+    try {
+      await call;
+    } catch (error) {
+      return onReplyError(record, error);
+    }
+    if (disposed) return "replied";
+    decide(record, "replied");
+    consumeActiveHandoff(record.sessionID);
+    if (registry.leases.get(record.sessionID)?.formID === record.formID) {
+      releaseLease(record.sessionID);
+    }
+    host.onReplied?.(record.sessionID, record.origin);
+    host.draft?.release(record.formID);
+    if (isCurrent(record)) {
+      record.phase = "replied";
+      record.notify(record.sessionID);
+    }
+    log(record.config, `reply OK form=${record.formID}`);
+    return "replied";
+  };
+  const onReplyError = async (record, error) => {
+    const tag = error?._tag;
+    if (tag === "FormAlreadySettledError" || tag === "FormNotFoundError" || tag === "SessionNotFoundError") {
+      if (isCurrent(record)) settleQuietly(record, true);
+      return "not_pending";
+    }
+    const code = diagnosticErrorCode(error);
+    log(record.config, `reply ERROR form=${record.formID} code=${code}`);
+    console.error(`[smart-question] Auto-selection failed for form ${record.formID} (${code})`);
+    if (!isCurrent(record)) return "failed";
+    if (tag === "FormInvalidAnswerError") {
+      fail(record, "invalid-answer");
+      return "failed";
+    }
+    let pending = true;
+    try {
+      pending = await host.isPending(record.sessionID, record.formID, record.origin);
+    } catch {
+    }
+    if (!isCurrent(record)) return "failed";
+    if (!pending) {
+      settleQuietly(record, true);
+      return "not_pending";
+    }
+    fail(record, "reply-failed");
+    return "failed";
+  };
+  const arm = (record) => {
+    const timeoutMs = record.config.timeoutMs;
+    record.generation = ++registry.generation;
+    setPhase(record, "countdown");
+    record.deadlineAt = clock.now() + timeoutMs;
+    record.timer = clock.setTimeout(
+      () => {
+        record.timer = void 0;
+        void submit(record);
+      },
+      timeoutMs === 0 ? 0 : Math.min(timeoutMs + graceMs, MAX_TIMER_MS)
+    );
+    record.notify(record.sessionID);
+    log(record.config, `schedule form=${record.formID} session=${record.sessionID} timeoutMs=${timeoutMs}`);
+  };
+  const holdManual = (record, reasonCode, reason) => {
+    record.decisionStatus = "manual";
+    record.detection = { ok: false, reason };
+    setPhase(record, "manual", reasonCode);
+    decide(record, "manual", record.reasonCode);
+    host.draft?.hold(record.formID, record.config, record.directory);
+    record.notify(record.sessionID);
+    log(record.config, `manual form=${record.formID} reason=${reasonCode}`);
+  };
+  const classify = async (record, form) => {
+    const config = record.config;
+    const stillEvaluating = () => isCurrent(record) && record.phase === "evaluating";
+    const classifyOptions = {
+      requireExactlyOneRecommendation: config.requireExactlyOneRecommendation,
+      allowFallback: config.unclassifiedQuestionPolicy === "fallback-first" || config.fallbackToFirstOption === true,
+      allowFallbackOnManual: config.fallbackOnManual === true,
+      manualOnPatterns: config.manualOnPatterns,
+      unsupportedFieldPolicy: config.unsupportedFieldPolicy
+    };
+    const run = (handoff2, fallback = false) => classifyV2Form(
+      form,
+      config.recommendedMarkers,
+      config.manualMarkers,
+      handoff2,
+      fallback ? { ...classifyOptions, allowFallback: true } : classifyOptions
+    );
+    if (!Array.isArray(form.fields)) {
+      record.silent = true;
+      record.decisionStatus = "unsupported";
+      setPhase(record, "unclassified", "unsupported-field");
+      record.notify(record.sessionID);
+      return;
+    }
+    let handoff = getActiveHandoff(record.sessionID);
+    const preliminary = handoff ? null : run(null);
+    const skipMessages = preliminary !== null && (preliminary.status === "manual" || preliminary.status === "unclassified" && Boolean(preliminary.unsupported) && config.unsupportedFieldPolicy !== "remediate");
+    let unverified = false;
+    if (!handoff && !skipMessages) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          let messages = await host.getMessages(record.sessionID);
+          if (!stillEvaluating()) return;
+          let extracted = extractCurrentTurnGuardianHandoff(messages, record.sessionID);
+          if (!extracted && host.refreshMessages) {
+            messages = await host.refreshMessages(record.sessionID);
+            if (!stillEvaluating()) return;
+            extracted = extractCurrentTurnGuardianHandoff(messages, record.sessionID);
+          }
+          if (extracted && (setActiveHandoff(record.sessionID, extracted) || extracted.autoSelect === "forbidden" && isHandoffExpired(extracted.handoffId))) {
+            handoff = extracted;
+          }
+          unverified = false;
+          break;
+        } catch {
+          unverified = true;
+        }
+      }
+    }
+    if (!stillEvaluating()) return;
+    if (unverified) {
+      record.questions = (preliminary ?? run(null)).questions;
+      holdManual(record, "handoff-unverified", "message history unavailable");
+      return;
+    }
+    let classification = preliminary && !handoff ? preliminary : run(handoff);
+    record.questions = classification.questions;
+    if (classification.status === "manual") {
+      registry.chains.delete(record.sessionID);
+      holdManual(
+        record,
+        manualReasonCode(classification.matchedMarker, handoff),
+        classification.reason
+      );
+      return;
+    }
+    if (classification.status === "unclassified") {
+      record.detection = { ok: false, reason: classification.reason };
+      if (classification.unsupported && config.unsupportedFieldPolicy !== "remediate") {
+        record.decisionStatus = "unsupported";
+        record.silent = true;
+        setPhase(record, "unclassified", "unsupported-field");
+        decide(record, "unsupported", record.reasonCode);
+        record.notify(record.sessionID);
+        log(config, `unsupported form=${record.formID}`);
+        return;
+      }
+      record.decisionStatus = "unclassified";
+      decide(record, "unclassified", "unclassified");
+      if (config.unclassifiedQuestionPolicy === "ignore" || registry.remediated.has(record.formID)) {
+        record.silent = true;
+        setPhase(record, "unclassified", "ignored");
+        record.notify(record.sessionID);
+        return;
+      }
+      const fingerprint = computeQuestionFingerprint(classification.questions);
+      const limit = typeof config.maxUnclassifiedRemediations === "number" ? config.maxUnclassifiedRemediations : DEFAULT_MAX_UNCLASSIFIED_REMEDIATIONS;
+      const chain = registry.chains.get(record.sessionID);
+      const count = chain?.fingerprint === fingerprint ? chain.failures : 0;
+      if (count >= limit) {
+        log(config, `unclassified remediation budget exhausted session=${record.sessionID} count=${count}/${limit}`);
+        const fallback = config.unclassifiedQuestionPolicy === "remediate-then-fallback" ? run(handoff, true) : null;
+        if (fallback?.status !== "auto") {
+          setPhase(record, "error", "budget-exhausted");
+          host.draft?.hold(record.formID, config, record.directory);
+          record.notify(record.sessionID);
+          return;
+        }
+        classification = fallback;
+      } else {
+        await remediate(record, fingerprint, count);
+        return;
+      }
+    }
+    if (classification.status !== "auto" || !stillEvaluating()) return;
+    if (host.draft && !host.draft.canCoordinate(record.formID, config, record.directory)) {
+      log(config, `skip auto-selection form=${record.formID} reason=draft coordination unavailable`);
+      record.silent = true;
+      setPhase(record, "manual", "coordination-unavailable");
+      record.notify(record.sessionID);
+      return;
+    }
+    registry.chains.delete(record.sessionID);
+    record.questions = classification.questions;
+    record.answer = classification.answer;
+    record.detection = classification.detection;
+    record.decisionStatus = "auto";
+    decide(record, "auto");
+    arm(record);
+  };
+  const remediate = async (record, fingerprint, count) => {
+    const { formID, sessionID, config } = record;
+    setCapped(registry.remediated, formID, sessionID);
+    markFormRemediated(formID, sessionID);
+    setCapped(registry.chains, sessionID, { fingerprint, failures: count + 1 });
+    host.draft?.hold(formID, config, record.directory);
+    setPhase(record, "unclassified", "remediation-requested");
+    record.notify(sessionID);
+    let sent = false;
+    try {
+      await host.remediate(
+        sessionID,
+        buildUnclassifiedRemediationPrompt(config.recommendedMarker, config.manualMarker)
+      );
+      sent = !disposed;
+    } catch (error) {
+      log(config, `remediation send failed form=${formID} code=${diagnosticErrorCode(error)}`);
+    }
+    if (sent) return;
+    registry.remediated.delete(formID);
+    unmarkFormRemediated(formID);
+    const settled = registry.tombstones.get(formID)?.kind === "settled";
+    if (settled && registry.leases.get(sessionID)?.formID === formID) {
+      releaseLease(sessionID);
+    }
+    if (count === 0) registry.chains.delete(sessionID);
+    else setCapped(registry.chains, sessionID, { fingerprint, failures: count });
+    if (isCurrent(record)) {
+      record.retryable = true;
+      setPhase(record, "error", "remediation-failed");
+      record.errorCode = "remediation-failed";
+      record.notify(sessionID);
+    }
+    log(config, `remediation not sent form=${formID}; retry remains allowed`);
+  };
+  const claim = async (form, origin, seq, entry) => {
+    const { id: formID, sessionID } = form;
+    const stillArriving = () => !disposed && arriving.get(formID) === entry;
+    let sessionInfo;
+    try {
+      sessionInfo = await host.getSession(sessionID);
+    } catch {
+      return;
+    }
+    if (!stillArriving()) return;
+    const directory = origin.directory ?? sessionDirectory(sessionInfo);
+    const canonicalDirectory = canonical(directory);
+    if (claimRoot && canonicalDirectory !== claimRoot) return;
+    const config = host.resolveConfig(directory);
+    const includeSubagents = config?.includeSubagents === true;
+    let scope = classifySessionScope(sessionInfo);
+    if (includeSubagents && scope === "child") {
+      scope = await resolveSessionLineage(sessionInfo, (id) => host.getSession(id));
+      if (!stillArriving()) return;
+    }
+    const early = registry.early.get(formID);
+    registry.early.delete(formID);
+    if (early && !registry.tombstones.has(formID) && clock.now() - early.at <= EARLY_CANCEL_TTL_MS && (!early.sessionID || early.sessionID === sessionID)) {
+      setCapped(registry.tombstones, formID, {
+        sessionID,
+        kind: "cancelled",
+        cancelReason: early.cancelReason
+      });
+    }
+    const tombstone = registry.tombstones.get(formID);
+    if (tombstone?.kind === "settled" || tombstone?.kind === "superseded") return;
+    const existing = registry.records.get(formID);
+    if (existing && !existing.retryable) return;
+    for (const other of registry.records.values()) {
+      if (other.sessionID === sessionID && other.seq > seq) {
+        if (other.formID !== formID && Number.isInteger(seq)) supersede(formID, sessionID);
+        return;
+      }
+    }
+    if (!isEligibleSessionScope(scope, includeSubagents)) return;
+    for (const other of Array.from(registry.records.values())) {
+      if (other.sessionID !== sessionID || other.phase === "submitting") continue;
+      if (other.formID !== formID) supersede(other.formID, sessionID);
+      removeRecord(other);
+    }
+    if (!config?.enabled) return;
+    const agent = sessionInfo.agent;
+    const agentFound = typeof agent === "string" && agent.trim().length > 0;
+    const record = {
+      formID,
+      sessionID,
+      seq,
+      generation: 0,
+      owner: self,
+      clock,
+      notify,
+      origin: origin.location,
+      directory,
+      canonicalDirectory,
+      phase: "evaluating",
+      silent: false,
+      retryable: false,
+      questions: [],
+      config,
+      title: typeof form.title === "string" ? form.title : void 0,
+      agentName: agentFound ? agent.trim() : sessionID.slice(0, 8),
+      agentFound
+    };
+    registry.records.set(formID, record);
+    touched.add(sessionID);
+    if (canonicalDirectory) registry.directories.set(sessionID, canonicalDirectory);
+    else registry.directories.delete(sessionID);
+    touchSession(sessionID);
+    trimRecords();
+    host.draft?.prepare(config, directory);
+    holdLease(
+      sessionID,
+      formID,
+      Math.max((config.timeoutMs ?? 0) + 15e3, 12e4),
+      `form:${formID}`,
+      directory
+    );
+    if (tombstone?.kind === "cancelled") {
+      record.cancelReason = tombstone.cancelReason;
+      setPhase(record, "cancelled", `cancelled-${tombstone.cancelReason}`);
+      host.draft?.hold(formID, config, directory);
+      notify(sessionID);
+      return;
+    }
+    if (tombstone?.kind === "manual") {
+      Object.assign(record, tombstone.held);
+      record.phase = "manual";
+      record.decisionStatus = "manual";
+      record.detection = { ok: false, reason: record.reasonCode ?? "manual" };
+      host.draft?.hold(formID, config, directory);
+      notify(sessionID);
+      return;
+    }
+    notify(sessionID);
+    arriving.delete(formID);
+    await classify(record, form);
+  };
+  const admit = async (form, origin, seq) => {
+    if (disposed || !form?.id || !form.sessionID || form.sessionID === "global") return;
+    if (isAutomationSessionID(form.sessionID)) return;
+    const kind = registry.tombstones.get(form.id)?.kind;
+    if (arriving.has(form.id) || kind === "settled" || kind === "superseded") return;
+    const existing = registry.records.get(form.id);
+    if (existing && !existing.retryable) return;
+    const entry = { sessionID: form.sessionID };
+    arriving.set(form.id, entry);
+    try {
+      await claim(form, origin, seq, entry);
+    } finally {
+      if (arriving.get(form.id) === entry) arriving.delete(form.id);
+    }
+  };
+  const formCreated = (form, origin = {}) => admit(form, origin, ++registry.seq);
+  const dropArriving = (sessionID) => {
+    for (const [formID, entry] of arriving) {
+      if (entry.sessionID === sessionID) arriving.delete(formID);
+    }
+  };
+  const formSettled = ({ formID, sessionID, kind, directory }) => {
+    if (disposed) return;
+    let target = sessionID && sessionID !== "global" ? sessionID : void 0;
+    if (!target && formID) {
+      target = registry.records.get(formID)?.sessionID ?? registry.remediated.get(formID) ?? arriving.get(formID)?.sessionID ?? [...registry.leases].find(([, lease]) => lease.formID === formID)?.[0];
+    }
+    if (isForeign(sessionDirectoryOf(target) ?? canonical(directory))) return;
+    const previous = formID ? registry.tombstones.get(formID) : void 0;
+    if (previous?.kind === "settled" && !previous.quiet) return;
+    const records = [...registry.records.values()].filter((record) => record.sessionID === target);
+    const currentFormID = target === void 0 ? void 0 : registry.leases.get(target)?.formID ?? records.at(-1)?.formID;
+    const superseded = previous?.kind === "superseded" || Boolean(formID && currentFormID && currentFormID !== formID);
+    const wasRemediated = Boolean(formID && registry.remediated.has(formID));
+    if (formID) {
+      registry.early.delete(formID);
+      setCapped(registry.tombstones, formID, {
+        sessionID: target,
+        kind: "settled",
+        submitted: previous?.submitted || registry.records.get(formID)?.phase === "submitting"
+      });
+      arriving.delete(formID);
+      registry.remediated.delete(formID);
+      if (superseded || kind !== "cancelled") unmarkFormRemediated(formID);
+      const record = registry.records.get(formID);
+      if (record) removeRecord(record);
+      else host.draft?.release(formID);
+    } else {
+      for (const record of records) removeRecord(record);
+    }
+    if (superseded || !target) return;
+    if (formID && kind === "cancelled" && wasRemediated) {
+      holdLease(target, formID, REMEDIATION_LEASE_TTL_MS, `remediation:${formID}`, directory);
+      return;
+    }
+    releaseLease(target);
+    consumeActiveHandoff(target);
+    registry.chains.delete(target);
+  };
+  const userMessage = (sessionID, directory) => {
+    if (disposed) return;
+    if (isForeign(sessionDirectoryOf(sessionID) ?? canonical(directory))) return;
+    releaseLease(sessionID);
+    invalidateActiveHandoff(sessionID);
+    registry.chains.delete(sessionID);
+    const interrupted = (formID) => setCapped(registry.tombstones, formID, { sessionID, kind: "cancelled", cancelReason: "command" });
+    for (const [formID, entry] of arriving) {
+      if (entry.sessionID === sessionID) interrupted(formID);
+    }
+    dropArriving(sessionID);
+    for (const record of Array.from(registry.records.values())) {
+      if (record.sessionID !== sessionID || record.phase === "submitting") continue;
+      if (isActive(record)) interrupted(record.formID);
+      else if (record.phase === "manual") keepManual(record);
+      removeRecord(record);
+    }
+  };
+  const sessionDeleted = (sessionID) => {
+    if (disposed) return;
+    releaseLease(sessionID);
+    clearActiveHandoff(sessionID);
+    forgetMeshSession(sessionID);
+    registry.chains.delete(sessionID);
+    dropArriving(sessionID);
+    for (const [formID, owner] of registry.remediated) {
+      if (owner !== sessionID) continue;
+      registry.remediated.delete(formID);
+      unmarkFormRemediated(formID);
+    }
+    for (const [formID, tombstone] of registry.tombstones) {
+      if (tombstone.sessionID === sessionID) registry.tombstones.delete(formID);
+    }
+    for (const [formID, early] of registry.early) {
+      if (early.sessionID === sessionID) registry.early.delete(formID);
+    }
+    for (const record of Array.from(registry.records.values())) {
+      if (record.sessionID === sessionID) removeRecord(record);
+    }
+    if (registry.sessions.has(sessionID)) {
+      notify(sessionID);
+      registry.sessions.delete(sessionID);
+    }
+    registry.directories.delete(sessionID);
+  };
+  const cancel = (formID, reason, sessionID) => {
+    const record = registry.records.get(formID);
+    const tombstone = registry.tombstones.get(formID);
+    const early = registry.early.get(formID);
+    const known = record?.sessionID ?? tombstone?.sessionID ?? arriving.get(formID)?.sessionID ?? early?.sessionID;
+    if (sessionID && known && known !== sessionID) return "not_found";
+    if (isForeign(record?.canonicalDirectory ?? sessionDirectoryOf(known ?? sessionID))) {
+      return "not_found";
+    }
+    if (tombstone?.kind === "settled") return tombstone.submitted ? "too_late" : "not_found";
+    if (tombstone?.kind === "superseded") return "not_found";
+    if (record?.phase === "submitting" || record?.phase === "replied") return "too_late";
+    if (!record && !tombstone && !arriving.has(formID)) {
+      registry.early.delete(formID);
+      registry.early.set(formID, {
+        sessionID: known ?? sessionID,
+        cancelReason: early?.cancelReason ?? reason,
+        at: clock.now()
+      });
+      if (registry.early.size > MAX_EARLY_CANCELS) {
+        registry.early.delete(registry.early.keys().next().value);
+      }
+      return early ? "already_cancelled" : "not_found";
+    }
+    setCapped(registry.tombstones, formID, {
+      sessionID: known ?? sessionID,
+      kind: "cancelled",
+      cancelReason: tombstone?.cancelReason ?? reason
+    });
+    if (!record) return tombstone?.kind === "cancelled" ? "already_cancelled" : "cancelled";
+    if (!isActive(record)) return "already_cancelled";
+    clearTimer(record);
+    record.cancelReason = reason;
+    setPhase(record, "cancelled", `cancelled-${reason}`);
+    decide(record, "cancelled", record.reasonCode);
+    host.draft?.hold(formID, record.config, record.directory);
+    record.notify(record.sessionID);
+    log(record.config, `manual interaction form=${formID} session=${record.sessionID} reason=${reason}`);
+    return "cancelled";
+  };
+  const replyNow = async (sessionID, formID, generation) => {
+    const record = registry.records.get(formID);
+    if (isForeign(record?.canonicalDirectory ?? sessionDirectoryOf(sessionID))) {
+      return "not_pending";
+    }
+    if (!record) {
+      return registry.tombstones.get(formID)?.kind === "cancelled" ? "cancelled" : "not_pending";
+    }
+    if (record.sessionID !== sessionID) return "not_pending";
+    if (record.generation !== generation) return "stale_generation";
+    if (record.phase === "cancelled") return "cancelled";
+    if (record.phase === "submitting" || record.phase === "replied") return "not_pending";
+    if (record.phase !== "countdown") return "not_eligible";
+    return submit(record);
+  };
+  const latestRecord = (sessionID) => {
+    let latest;
+    for (const record of registry.records.values()) {
+      if (record.sessionID === sessionID && (!latest || record.seq > latest.seq)) latest = record;
+    }
+    return latest;
+  };
+  const snapshot = (sessionID) => {
+    const latest = latestRecord(sessionID);
+    const record = isForeign(latest?.canonicalDirectory) ? void 0 : latest;
+    return {
+      engineID: registry.engineID,
+      sessionID,
+      revision: registry.sessions.get(sessionID) ?? registry.revision,
+      state: record ? toView(record) : null
+    };
+  };
+  return {
+    engineID: registry.engineID,
+    formCreated,
+    formSettled,
+    userMessage,
+    sessionDeleted,
+    cancel,
+    replyNow,
+    async reconcile() {
+      if (!host.listPending) return;
+      const sessionIDs = new Set(registry.sessions.keys());
+      if (host.listSessions) {
+        try {
+          for (const sessionID of await host.listSessions()) {
+            if (sessionIDs.size >= MAX_ENTRIES) break;
+            sessionIDs.add(sessionID);
+          }
+        } catch {
+        }
+      }
+      for (const sessionID of sessionIDs) {
+        if (disposed) return;
+        if (isForeign(sessionDirectoryOf(sessionID))) continue;
+        const listSeq = ++registry.seq;
+        let forms;
+        try {
+          forms = await host.listPending(sessionID);
+        } catch {
+          continue;
+        }
+        if (disposed) return;
+        for (const record of Array.from(registry.records.values())) {
+          if (record.sessionID === sessionID && record.owner === self && record.phase !== "submitting" && record.seq <= listSeq && !forms.some((form) => form.id === record.formID)) {
+            settleQuietly(record);
+          }
+        }
+        for (const form of forms.slice(0, -1)) {
+          const kind = registry.tombstones.get(form.id)?.kind;
+          if (!registry.records.has(form.id) && kind !== "settled") supersede(form.id, sessionID);
+        }
+        const newest = forms.at(-1);
+        if (newest) await admit(newest, {}, listSeq + 0.5);
+      }
+    },
+    activeForms() {
+      const forms = [...arriving].map(([formID, entry]) => ({ formID, sessionID: entry.sessionID }));
+      for (const record of registry.records.values()) {
+        if (record.owner === self && (record.phase === "evaluating" || record.phase === "countdown") && !arriving.has(record.formID)) {
+          forms.push({ formID: record.formID, sessionID: record.sessionID });
+        }
+      }
+      return forms;
+    },
+    inspect: (sessionID) => latestRecord(sessionID) ?? null,
+    snapshot,
+    snapshots(sessionID) {
+      if (sessionID !== void 0) {
+        return registry.sessions.has(sessionID) && isVisible(sessionID) ? [snapshot(sessionID)] : [];
+      }
+      return [...registry.sessions.keys()].filter(isVisible).map(snapshot);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      arriving.clear();
+      for (const [sessionID, lease] of registry.leases) {
+        if (lease.owner === self) releaseLease(sessionID);
+      }
+      for (const record of Array.from(registry.records.values())) {
+        if (record.owner !== self) continue;
+        clearTimer(record);
+        if (record.phase === "manual") keepManual(record);
+        registry.records.delete(record.formID);
+        host.draft?.release(record.formID);
+        if (registry.remediated.delete(record.formID)) unmarkFormRemediated(record.formID);
+      }
+      if (!host.ephemeral) return;
+      for (const sessionID of touched) registry.chains.delete(sessionID);
+      for (const [formID, owner] of registry.remediated) {
+        if (!touched.has(owner)) continue;
+        registry.remediated.delete(formID);
+        unmarkFormRemediated(formID);
+      }
+      for (const [formID, tombstone] of registry.tombstones) {
+        const spent = tombstone.kind === "settled" || tombstone.kind === "superseded";
+        if (spent && touched.has(tombstone.sessionID ?? "")) {
+          registry.tombstones.delete(formID);
+        }
+      }
+    }
+  };
+}
+
+// src/tui-host.ts
+function createDiagnosticLogger(config, prefix) {
+  const logPath = typeof config.debugLog === "string" && config.debugLog ? config.debugLog : "";
+  return (message) => {
+    if (!logPath) return;
+    try {
+      fs3.appendFileSync(
+        logPath,
+        `[${prefix}] ${(/* @__PURE__ */ new Date()).toISOString()} ${message}
+`,
+        { encoding: "utf8", mode: 384 }
+      );
+    } catch {
+    }
+  };
+}
+function ensureDraftLock(lockPath) {
+  try {
+    fs3.mkdirSync(path3.dirname(lockPath), { recursive: true });
+    fs3.writeFileSync(lockPath, "", { encoding: "utf8", mode: 384, flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function toLegacyOverlay(record) {
+  if (!record || record.silent) return void 0;
+  const { config, phase } = record;
+  const base = {
+    requestID: record.formID,
+    formID: record.formID,
+    sessionID: record.sessionID,
+    questions: record.questions,
+    detection: record.detection ?? { ok: false, reason: "" },
+    agentName: record.agentName,
+    agentFound: record.agentFound,
+    focusDisabled: true,
+    status: "auto",
+    markers: config.recommendedMarkers,
+    uiText: config.uiText
+  };
+  const counting = {
+    ...base,
+    deadlineAt: record.deadlineAt,
+    countdown: record.deadlineAt === void 0 ? 0 : Math.ceil(Math.max(0, record.deadlineAt - Date.now()) / 1e3)
+  };
+  switch (phase) {
+    case "countdown":
+      return { ...counting, focusDisabled: false };
+    case "submitting":
+      return { ...counting, focusDisabled: false, deadlineAt: void 0 };
+    case "cancelled":
+      return record.detection?.ok ? { ...counting, deadlineAt: void 0 } : void 0;
+    case "manual":
+      return { ...base, status: "manual", statusMessage: config.uiText.manualSubtitle };
+    case "unclassified":
+      return { ...base, status: "unclassified", statusMessage: config.uiText.unclassifiedSubtitle };
+    case "error":
+      if (record.reasonCode === "budget-exhausted") {
+        return { ...base, status: "error", errorMessage: config.uiText.budgetExhausted };
+      }
+      if (record.reasonCode === "remediation-failed") {
+        return { ...base, status: "error", errorMessage: config.uiText.remediationFailed };
+      }
+      return { ...base, errorMessage: config.uiText.autoReplyFailed };
+    default:
+      return void 0;
+  }
+}
+function createTuiEngine(context, options) {
+  const lifecycle = new AbortController();
+  const sessions = () => context.data.session;
+  const locations = /* @__PURE__ */ new Map();
+  const drafts = /* @__PURE__ */ new Map();
+  const freshMessages = /* @__PURE__ */ new Set();
+  const configDirFor = (config, directory) => config.configDir || path3.resolve(directory || context.location?.directory || process.cwd(), ".opencode");
+  const locationFor = (sessionID, origin) => origin ?? locations.get(sessionID) ?? context.location;
+  const draftFor = (formID, config, directory) => {
+    let entry = drafts.get(formID);
+    if (!entry) {
+      const configDir = configDirFor(config, directory);
+      entry = { configDir, lockPath: resolveLockPath(configDir, formID), owned: false };
+      drafts.set(formID, entry);
+    }
+    return entry;
+  };
+  const syncRemoteLease = (sessionID, active, directory, ttlMs, reason) => {
+    const rpcFn = context.client?.rpc;
+    if (typeof rpcFn !== "function") return;
+    void callMeshRpc({
+      rpcGetter: rpcFn.bind(context.client),
+      contract: MESH_STATE_RPC_DEFINITION,
+      method: "setInteractionLease",
+      payload: {
+        sessionID,
+        owner: "opencode-smart-questions",
+        active,
+        ...ttlMs !== void 0 ? { ttlMs } : {},
+        ...reason ? { reason } : {}
+      },
+      directory: directory ?? context.location?.directory
+    });
+  };
+  const messageList = async (sessionID, refresh) => {
+    const api = sessions()?.message;
+    let messages = api?.list?.(sessionID);
+    const empty = !Array.isArray(messages) || messages.length === 0;
+    const wanted = refresh ? !freshMessages.delete(sessionID) : empty;
+    if (wanted && typeof api?.sync === "function") {
+      await api.sync(sessionID);
+      if (!refresh) freshMessages.add(sessionID);
+      messages = api?.list?.(sessionID);
+    }
+    return Array.isArray(messages) ? messages : [];
+  };
+  const engine = createEngine(
+    {
+      ephemeral: true,
+      resolveConfig: options.resolveConfig,
+      async getSession(sessionID) {
+        let info = sessions()?.get?.(sessionID);
+        if (!info && typeof sessions()?.sync === "function") {
+          await sessions().sync(sessionID);
+          info = sessions()?.get?.(sessionID);
+        }
+        if (!info && typeof sessions()?.root === "function") {
+          try {
+            const rootID = sessions().root(sessionID);
+            if (typeof rootID === "string" && rootID) {
+              info = { id: sessionID, parentID: rootID === sessionID ? void 0 : rootID };
+            }
+          } catch {
+          }
+        }
+        const directory = info?.location?.directory ?? info?.directory;
+        if (directory) locations.set(sessionID, { directory });
+        return info;
+      },
+      getMessages: (sessionID) => messageList(sessionID, false),
+      refreshMessages: (sessionID) => messageList(sessionID, true),
+      async isPending(sessionID, formID, origin) {
+        const location = locationFor(sessionID, origin);
+        await context.data.session.form.sync(sessionID, location);
+        const forms = context.data.session.form.list(sessionID, location);
+        return Array.isArray(forms) && forms.some((candidate) => candidate.id === formID);
+      },
+      async reply(input, origin) {
+        await context.data.session.form.reply(input, locationFor(input.sessionID, origin));
+      },
+      async remediate(sessionID, text) {
+        const response = await context.client.session.synthetic(
+          {
+            sessionID,
+            text,
+            description: "Smart Questions protocol remediation",
+            metadata: stampMeshMetadata(sessionID, {
+              owner: "opencode-smart-questions",
+              kind: "remediation",
+              protected: true
+            }),
+            delivery: "queue",
+            resume: true
+          },
+          { signal: lifecycle.signal }
+        );
+        const rejected = response;
+        if (rejected?.error || rejected?.ok === false || rejected?.name === "UnknownError") {
+          throw new Error("remediation prompt rejected");
+        }
+      },
+      acquireLease(sessionID, { ttlMs, reason, directory }) {
+        const release = acquireSessionLease({
+          sessionID,
+          owner: "opencode-smart-questions",
+          kind: "user_interaction",
+          ttlMs,
+          reason
+        });
+        syncRemoteLease(sessionID, true, directory, ttlMs, reason);
+        return () => {
+          release();
+          syncRemoteLease(sessionID, false, directory);
+        };
+      },
+      draft: {
+        prepare(config, directory) {
+          cleanupStaleDrafts(
+            configDirFor(config, directory),
+            config.timeoutMs,
+            createDiagnosticLogger(config, "smart-question-v2-ui")
+          );
+        },
+        canCoordinate(formID, config, directory) {
+          const { configDir } = draftFor(formID, config, directory);
+          return canUseDraftCoordination(
+            configDir,
+            createDiagnosticLogger(config, "smart-question-v2-ui")
+          );
+        },
+        hold(formID, config, directory) {
+          const entry = draftFor(formID, config, directory);
+          if (ensureDraftLock(entry.lockPath)) entry.owned = true;
+        },
+        isHeld(formID) {
+          const entry = drafts.get(formID);
+          if (!entry) return false;
+          try {
+            fs3.statSync(entry.lockPath);
+            return true;
+          } catch (error) {
+            return error.code !== "ENOENT" || !canUseDraftCoordination(entry.configDir);
+          }
+        },
+        release(formID) {
+          const entry = drafts.get(formID);
+          if (!entry) return;
+          drafts.delete(formID);
+          if (entry.owned) deleteLockfile(entry.lockPath);
+        }
+      },
+      onChange: (sessionID) => {
+        options.onOverlay(sessionID, toLegacyOverlay(engine.inspect(sessionID)));
+      },
+      onReplied(sessionID, origin) {
+        try {
+          context.data.session.form.invalidate(sessionID, locationFor(sessionID, origin));
+        } catch {
+        }
+      },
+      log: (config, message) => createDiagnosticLogger(config, "smart-question-v2-ui")(message)
+    },
+    // Keypresses are local here, so there is no remote cancel to wait for.
+    { graceMs: 0 }
+  );
+  return {
+    engine,
+    dispose() {
+      lifecycle.abort();
+      engine.dispose();
+      locations.clear();
+      freshMessages.clear();
+    }
+  };
+}
+
 // src/ui.js
 function loadConfig2(...args) {
   return loadConfig(...args);
 }
 function detectRecommendations2(...args) {
   return detectRecommendations(args[0], args[1], args[2]);
-}
-function createDiagnosticLogger(config, prefix) {
-  const logPath = typeof config.debugLog === "string" && config.debugLog ? config.debugLog : "";
-  return (message) => {
-    if (!logPath) return;
-    try {
-      fs3.appendFileSync(logPath, `[${prefix}] ${(/* @__PURE__ */ new Date()).toISOString()} ${message}
-`, {
-        encoding: "utf8",
-        mode: 384
-      });
-    } catch {
-    }
-  };
-}
-function ensureDraftLock(lockPath, _payload) {
-  try {
-    fs3.mkdirSync(path3.dirname(lockPath), {
-      recursive: true
-    });
-    fs3.writeFileSync(lockPath, "", {
-      encoding: "utf8",
-      mode: 384,
-      flag: "wx"
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 function resolveV2TuiConfig(context, directory = context.location?.directory) {
   return resolveSmartQuestionConfig(directory, context.options);
@@ -2196,17 +3537,19 @@ function SmartQuestionOverlay(props) {
     }
   });
 }
-var MAX_REMEDIATED_FORMS = 512;
-var MAX_SESSION_CHAINS = 512;
-function setBounded(map, key, value, max) {
-  if (map.has(key)) {
-    map.delete(key);
-  }
+var MAX_TRACKED = 512;
+var RPC_TIMEOUT_MS = 1500;
+var CANCEL_ATTEMPTS = 3;
+var TOO_LATE_MESSAGE = "Too late \u2014 the answer was already submitted.";
+var UNCONFIRMED_MESSAGE = "Cancel not confirmed \u2014 answer manually.";
+var REPROBE_MIN_MS = 250;
+var REPROBE_MAX_MS = 8e3;
+var HIDDEN_REASONS = /* @__PURE__ */ new Set(["unsupported-field", "ignored", "coordination-unavailable", "draft-held"]);
+function setBounded(map, key, value) {
+  map.delete(key);
   map.set(key, value);
-  while (map.size > max) {
-    const oldest = map.keys().next().value;
-    if (oldest === void 0) break;
-    map.delete(oldest);
+  while (map.size > MAX_TRACKED) {
+    map.delete(map.keys().next().value);
   }
 }
 var setup = async (context) => {
@@ -2222,96 +3565,20 @@ var setup = async (context) => {
   let disposed = false;
   const lifecycleController = new AbortController();
   const [activeBySession, setActiveBySession] = createSignal({});
-  const pending = /* @__PURE__ */ new Map();
-  const inFlightForms = /* @__PURE__ */ new Map();
-  const remediatedForms = /* @__PURE__ */ new Map();
-  const settledForms = /* @__PURE__ */ new Map();
-  const userCancelledForms = /* @__PURE__ */ new Map();
-  const sessionChains = /* @__PURE__ */ new Map();
-  const uiInteractionLeases = /* @__PURE__ */ new Map();
-  const MAX_UI_INTERACTION_LEASES = 512;
-  const syncRemoteLease = (sessionID, active, dir, ttlMs, reason) => {
-    const rpcFn = context.client?.rpc;
-    if (typeof rpcFn !== "function") return;
-    void callMeshRpc({
-      rpcGetter: rpcFn.bind(context.client),
-      contract: MESH_STATE_RPC_DEFINITION,
-      method: "setInteractionLease",
-      payload: {
-        sessionID,
-        owner: "opencode-smart-questions",
-        active,
-        ...ttlMs !== void 0 ? {
-          ttlMs
-        } : {},
-        ...reason ? {
-          reason
-        } : {}
-      },
-      directory: dir ?? context.location?.directory
-    });
-  };
-  const setUiInteractionLease = (sessionID, entry) => {
-    if (uiInteractionLeases.has(sessionID)) {
-      uiInteractionLeases.delete(sessionID);
-    }
-    uiInteractionLeases.set(sessionID, entry);
-    while (uiInteractionLeases.size > MAX_UI_INTERACTION_LEASES) {
-      const oldestSessionID = uiInteractionLeases.keys().next().value;
-      if (oldestSessionID === void 0) break;
-      const oldest = uiInteractionLeases.get(oldestSessionID);
-      uiInteractionLeases.delete(oldestSessionID);
-      if (oldest) {
-        try {
-          oldest.release();
-        } catch {
-        }
-        syncRemoteLease(oldestSessionID, false, oldest.dir);
-      }
-    }
-  };
-  const releaseUiLease = (sessionID, dir) => {
-    const entry = uiInteractionLeases.get(sessionID);
-    if (entry) {
-      uiInteractionLeases.delete(sessionID);
-      try {
-        entry.release();
-      } catch {
-      }
-      syncRemoteLease(sessionID, false, entry.dir ?? dir);
-    }
-  };
-  const releaseAllUiLeases = () => {
-    for (const sessionID of Array.from(uiInteractionLeases.keys())) {
-      releaseUiLease(sessionID);
-    }
-  };
-  const MAX_SETTLED_FORMS = 512;
-  const cancelInFlightForSession = (sessionID, options) => {
-    for (const [fID, entry] of inFlightForms.entries()) {
-      if (entry.sessionID === sessionID) {
-        inFlightForms.delete(fID);
-        if (options?.recordUserCancel) {
-          setBounded(userCancelledForms, fID, sessionID, MAX_SETTLED_FORMS);
-        }
-      }
-    }
-  };
-  const clearUserCancelledForSession = (sessionID) => {
-    for (const [fID, sID] of userCancelledForms.entries()) {
-      if (sID === sessionID) {
-        userCancelledForms.delete(fID);
-      }
-    }
-  };
-  const cleanupSessionRemediations = (sessionID) => {
-    for (const [fID, sID] of remediatedForms.entries()) {
-      if (sID === sessionID) {
-        remediatedForms.delete(fID);
-        unmarkFormRemediated(fID);
-      }
-    }
-  };
+  let owner = "unknown";
+  let legacy;
+  const probing = /* @__PURE__ */ new Map();
+  let reprobeTimer;
+  let reprobeDelay = REPROBE_MIN_MS;
+  const heldUpdates = /* @__PURE__ */ new Map();
+  const awaitingOwner = /* @__PURE__ */ new Map();
+  const openForms = /* @__PURE__ */ new Map();
+  const serverViews = /* @__PURE__ */ new Map();
+  const locallyCancelled = /* @__PURE__ */ new Map();
+  const notices = /* @__PURE__ */ new Map();
+  let serverEngineID;
+  let stopServerEvents;
+  let displayTick;
   const updateSessionState = (sessionID, updater) => {
     setActiveBySession((current) => {
       const prev = current[sessionID];
@@ -2324,594 +3591,388 @@ var setup = async (context) => {
       else delete next[sessionID];
       return next;
     });
+    syncDisplayTick();
   };
-  const clearPending = (formID, options = {}) => {
-    const item = pending.get(formID);
-    if (!item) return;
-    clearTimeout(item.timeout);
-    if (item.interval) clearInterval(item.interval);
-    item.status = "cancelled";
-    pending.delete(formID);
-    if (options.removeLock !== false) {
-      deleteLockfile(item.lockPath, item.log);
-    }
-    if (options.removeOverlay !== false) {
-      updateSessionState(item.sessionID, (current) => current?.formID === formID ? void 0 : current);
-    }
-  };
-  const clearSessionState = (sessionID) => {
-    for (const [id, item] of pending.entries()) {
-      if (item.sessionID === sessionID) {
-        clearPending(id);
-      }
-    }
-    const existingState = activeBySession()[sessionID];
-    if (existingState?.lockPath) {
-      deleteLockfile(existingState.lockPath);
-    }
-    clearUserCancelledForSession(sessionID);
-    updateSessionState(sessionID, () => void 0);
-  };
-  const cancelSessionAutoSelection = (sessionID, reason) => {
-    cancelInFlightForSession(sessionID, {
-      recordUserCancel: true
-    });
-    const state = activeBySession()[sessionID];
-    if (!state?.formID || state.focusDisabled) return;
-    const item = pending.get(state.formID);
-    if (!item) return;
-    clearTimeout(item.timeout);
-    if (item.interval) {
-      clearInterval(item.interval);
-      item.interval = null;
-    }
-    item.status = "cancelled";
-    ensureDraftLock(item.lockPath, {
-      formID: item.formID,
-      sessionID,
-      ts: Date.now(),
-      reason
-    });
-    updateSessionState(sessionID, (current) => current?.formID === item.formID ? {
-      ...current,
-      focusDisabled: true
-    } : current);
-    item.log(`manual interaction form=${item.formID} session=${sessionID} reason=${reason}`);
-  };
-  const onFormCreated = async (event) => {
-    if (disposed) return;
-    const form = event?.data?.form ?? event?.properties?.form;
-    if (!form?.id || !form.sessionID || form.sessionID === "global") return;
-    if (pending.has(form.id) || inFlightForms.has(form.id) || settledForms.has(form.id) || userCancelledForms.has(form.id)) {
-      return;
-    }
-    const flightToken = Symbol(form.id);
-    inFlightForms.set(form.id, {
-      sessionID: form.sessionID,
-      token: flightToken
-    });
-    const isFlightCurrent = () => !disposed && inFlightForms.get(form.id)?.token === flightToken;
-    try {
-      let sessionInfo;
-      try {
-        sessionInfo = context.data.session?.get?.(form.sessionID);
-        if (!sessionInfo && typeof context.data.session?.sync === "function") {
-          await context.data.session.sync(form.sessionID);
-          if (!isFlightCurrent()) return;
-          sessionInfo = context.data.session?.get?.(form.sessionID);
-        }
-      } catch {
-        return;
-      }
-      if (!isFlightCurrent()) return;
-      if (!sessionInfo && typeof context.data.session?.root === "function") {
-        try {
-          const rootID = context.data.session.root(form.sessionID);
-          if (typeof rootID === "string" && rootID) {
-            sessionInfo = {
-              id: form.sessionID,
-              parentID: rootID === form.sessionID ? void 0 : rootID
-            };
-          }
-        } catch {
-        }
-      }
-      const sessionLocation = sessionInfo?.location?.directory ?? sessionInfo?.directory;
-      const locationDir = event?.location?.directory ?? sessionLocation ?? context.location?.directory;
-      const location = event?.location ?? (sessionLocation ? {
-        directory: sessionLocation
-      } : context.location);
-      const config = resolveV2TuiConfig(context, locationDir);
-      if (!isEligibleSessionInfo(sessionInfo, config?.includeSubagents === true)) return;
-      if (pending.has(form.id)) return;
-      for (const [id, existing] of pending.entries()) {
-        if (existing.sessionID === form.sessionID) {
-          clearPending(id);
-        }
-      }
-      if (!config?.enabled) return;
-      releaseUiLease(form.sessionID, locationDir);
-      const leaseTtl = Math.max((config.timeoutMs ?? 0) + 15e3, 12e4);
-      setUiInteractionLease(form.sessionID, {
-        release: acquireSessionLease({
-          sessionID: form.sessionID,
-          owner: "opencode-smart-questions",
-          kind: "user_interaction",
-          ttlMs: leaseTtl,
-          reason: `form:${form.id}`
-        }),
-        dir: locationDir,
-        formID: form.id
-      });
-      syncRemoteLease(form.sessionID, true, locationDir, leaseTtl, `form:${form.id}`);
-      const log = createDiagnosticLogger(config, "smart-question-v2-ui");
-      const effectiveConfigDir = config.configDir || path3.resolve(location?.directory || context.location?.directory || process.cwd(), ".opencode");
-      cleanupStaleDrafts(effectiveConfigDir, config.timeoutMs, log);
-      const fallbackActive = config.unclassifiedQuestionPolicy === "fallback-first" || config.fallbackToFirstOption === true;
-      const classifyOptions = {
-        requireExactlyOneRecommendation: config.requireExactlyOneRecommendation,
-        allowFallback: fallbackActive,
-        allowFallbackOnManual: config.fallbackOnManual === true,
-        manualOnPatterns: config.manualOnPatterns,
-        unsupportedFieldPolicy: config.unsupportedFieldPolicy
-      };
-      let handoff = getActiveHandoff(form.sessionID);
-      const preliminary = !handoff ? classifyV2Form(form, config.recommendedMarkers, config.manualMarkers, null, classifyOptions) : null;
-      const skipMessageSync = preliminary !== null && (preliminary.status === "manual" || preliminary.status === "unclassified" && Boolean(preliminary.unsupported) && config.unsupportedFieldPolicy !== "remediate");
-      if (!handoff && !skipMessageSync) {
-        try {
-          const msgApi = context.data?.session?.message;
-          let msgs = msgApi?.list?.(form.sessionID);
-          let synced = false;
-          if ((!Array.isArray(msgs) || msgs.length === 0) && typeof msgApi?.sync === "function") {
-            await msgApi.sync(form.sessionID);
-            synced = true;
-            if (!isFlightCurrent()) return;
-            msgs = msgApi?.list?.(form.sessionID);
-          }
-          let extracted = Array.isArray(msgs) ? extractCurrentTurnGuardianHandoff(msgs, form.sessionID) : null;
-          if (!extracted && !synced && typeof msgApi?.sync === "function") {
-            await msgApi.sync(form.sessionID);
-            if (!isFlightCurrent()) return;
-            msgs = msgApi?.list?.(form.sessionID);
-            extracted = Array.isArray(msgs) ? extractCurrentTurnGuardianHandoff(msgs, form.sessionID) : null;
-          }
-          if (extracted) {
-            if (setActiveHandoff(form.sessionID, extracted) === true) {
-              handoff = extracted;
-            }
-          }
-        } catch {
-        }
-      }
-      if (!isFlightCurrent()) return;
-      const agent = resolveAgentName(sessionInfo, form.sessionID);
-      let classification = !handoff && preliminary ? preliminary : classifyV2Form(form, config.recommendedMarkers, config.manualMarkers, handoff, classifyOptions);
-      if (classification.status === "manual") {
-        recordSmartQuestionDecision({
-          formID: form.id,
-          sessionID: form.sessionID,
-          status: "manual",
-          reason: classification.reason,
-          matchedMarker: classification.matchedMarker,
-          timestamp: Date.now()
-        });
-        sessionChains.delete(form.sessionID);
-        const lockPath2 = resolveLockPath(effectiveConfigDir, form.id);
-        ensureDraftLock(lockPath2, {
-          formID: form.id,
-          sessionID: form.sessionID,
-          ts: Date.now(),
-          reason: "manual"
-        });
-        const state2 = {
-          requestID: form.id,
-          formID: form.id,
-          sessionID: form.sessionID,
-          questions: classification.questions,
-          detection: {
-            ok: false,
-            reason: classification.reason
-          },
-          agentName: agent.name,
-          agentFound: agent.found,
-          focusDisabled: true,
-          status: "manual",
-          statusMessage: config.uiText.manualSubtitle,
-          lockPath: lockPath2,
-          markers: config.recommendedMarkers,
-          uiText: config.uiText
-        };
-        updateSessionState(form.sessionID, () => state2);
-        log(`manual form=${form.id} reason=manual-classification matched=${classification.matchedMarker ?? "none"}`);
-        return;
-      }
-      if (classification.status === "unclassified") {
-        if (classification.unsupported && config.unsupportedFieldPolicy !== "remediate") {
-          recordSmartQuestionDecision({
-            formID: form.id,
-            sessionID: form.sessionID,
-            status: "unsupported",
-            reason: classification.reason,
-            timestamp: Date.now()
-          });
-          log(`unsupported form=${form.id} reason=${classification.reason}`);
-          return;
-        }
-        recordSmartQuestionDecision({
-          formID: form.id,
-          sessionID: form.sessionID,
-          status: "unclassified",
-          reason: classification.reason,
-          timestamp: Date.now()
-        });
-        if (config.unclassifiedQuestionPolicy === "ignore") {
-          log(`unclassified form=${form.id} ignored per unclassifiedQuestionPolicy`);
-          return;
-        }
-        log(`unclassified form=${form.id} reason=${classification.reason}`);
-        if (remediatedForms.has(form.id)) {
-          log(`suppress duplicate remediation form=${form.id}`);
-          return;
-        }
-        const fingerprint = computeQuestionFingerprint(classification.questions);
-        const maxRemediations = typeof config.maxUnclassifiedRemediations === "number" ? config.maxUnclassifiedRemediations : DEFAULT_MAX_UNCLASSIFIED_REMEDIATIONS;
-        const existingChain = sessionChains.get(form.sessionID);
-        const isSameChain = existingChain !== void 0 && existingChain.fingerprint === fingerprint;
-        const currentCount = isSameChain ? existingChain.consecutiveFailures : 0;
-        const lockPath2 = resolveLockPath(effectiveConfigDir, form.id);
-        if (currentCount >= maxRemediations) {
-          log(`unclassified remediation budget exhausted session=${form.sessionID} fingerprint=${fingerprint} count=${currentCount}/${maxRemediations}`);
-          if (config.unclassifiedQuestionPolicy === "remediate-then-fallback") {
-            const fallbackClassification = classifyV2Form(form, config.recommendedMarkers, config.manualMarkers, handoff, {
-              requireExactlyOneRecommendation: config.requireExactlyOneRecommendation,
-              allowFallback: true,
-              allowFallbackOnManual: config.fallbackOnManual === true,
-              manualOnPatterns: config.manualOnPatterns,
-              unsupportedFieldPolicy: config.unsupportedFieldPolicy
-            });
-            if (fallbackClassification.status === "auto") {
-              classification = fallbackClassification;
-              sessionChains.delete(form.sessionID);
-              log(`remediation budget exhausted, activating fallback form=${form.id}`);
-            }
-          }
-          if (classification.status !== "auto") {
-            ensureDraftLock(lockPath2, {
-              formID: form.id,
-              sessionID: form.sessionID,
-              ts: Date.now(),
-              reason: "budget-exhausted"
-            });
-            const state2 = {
-              requestID: form.id,
-              formID: form.id,
-              sessionID: form.sessionID,
-              questions: classification.questions,
-              detection: {
-                ok: false,
-                reason: "Remediation budget exhausted"
-              },
-              agentName: agent.name,
-              agentFound: agent.found,
-              focusDisabled: true,
-              status: "error",
-              errorMessage: config.uiText.budgetExhausted,
-              lockPath: lockPath2,
-              markers: config.recommendedMarkers,
-              uiText: config.uiText
-            };
-            updateSessionState(form.sessionID, () => state2);
-            return;
-          }
-        }
-        if (classification.status === "unclassified") {
-          setBounded(remediatedForms, form.id, form.sessionID, MAX_REMEDIATED_FORMS);
-          markFormRemediated(form.id, form.sessionID);
-          setBounded(sessionChains, form.sessionID, {
-            fingerprint,
-            consecutiveFailures: currentCount + 1
-          }, MAX_SESSION_CHAINS);
-          ensureDraftLock(lockPath2, {
-            formID: form.id,
-            sessionID: form.sessionID,
-            ts: Date.now(),
-            reason: "unclassified"
-          });
-          const state2 = {
-            requestID: form.id,
-            formID: form.id,
-            sessionID: form.sessionID,
-            questions: classification.questions,
-            detection: {
-              ok: false,
-              reason: classification.reason
-            },
-            agentName: agent.name,
-            agentFound: agent.found,
-            focusDisabled: true,
-            status: "unclassified",
-            statusMessage: config.uiText.unclassifiedSubtitle,
-            lockPath: lockPath2,
-            markers: config.recommendedMarkers,
-            uiText: config.uiText
-          };
-          updateSessionState(form.sessionID, () => state2);
-          const promptText = buildUnclassifiedRemediationPrompt(config.recommendedMarker, config.manualMarker);
-          let remediationSent = false;
-          try {
-            if (isFlightCurrent()) {
-              const response = await context.client.session.synthetic({
-                sessionID: form.sessionID,
-                text: promptText,
-                description: "Smart Questions protocol remediation",
-                metadata: stampMeshMetadata(form.sessionID, {
-                  owner: "opencode-smart-questions",
-                  kind: "remediation",
-                  protected: true
-                }),
-                delivery: "queue",
-                resume: true
-              }, {
-                signal: lifecycleController.signal
-              });
-              const rejected = response && typeof response === "object" && !Array.isArray(response) && (Boolean(response.error) || response.ok === false || response.name === "UnknownError");
-              remediationSent = !disposed && !rejected;
-            }
-          } catch (err) {
-            log(`remediation send failed form=${form.id} code=${diagnosticErrorCode(err)}`);
-          }
-          if (!remediationSent) {
-            remediatedForms.delete(form.id);
-            unmarkFormRemediated(form.id);
-            if (settledForms.has(form.id) && uiInteractionLeases.get(form.sessionID)?.formID === form.id) {
-              releaseUiLease(form.sessionID, locationDir);
-            }
-            if (currentCount === 0) {
-              sessionChains.delete(form.sessionID);
-            } else {
-              setBounded(sessionChains, form.sessionID, {
-                fingerprint,
-                consecutiveFailures: currentCount
-              }, MAX_SESSION_CHAINS);
-            }
-            if (!disposed && !settledForms.has(form.id)) {
-              updateSessionState(form.sessionID, (current) => current?.formID === form.id ? {
-                ...current,
-                status: "error",
-                errorMessage: config.uiText.remediationFailed
-              } : current);
-            }
-            log(`remediation not sent form=${form.id}; retry remains allowed`);
-          }
-          return;
-        }
-      }
-      if (classification.status !== "auto" || !isFlightCurrent()) return;
-      if (!canUseDraftCoordination(effectiveConfigDir, log)) {
-        log(`skip auto-selection form=${form.id} reason=draft coordination unavailable`);
-        return;
-      }
-      sessionChains.delete(form.sessionID);
-      const detection = classification.detection;
-      recordSmartQuestionDecision({
-        formID: form.id,
-        sessionID: form.sessionID,
-        status: "auto",
-        matchedMarker: detection.matchedMarker,
-        timeoutMs: config.timeoutMs,
-        timestamp: Date.now()
-      });
-      const lockPath = resolveLockPath(effectiveConfigDir, form.id);
-      const expiresAt = Date.now() + config.timeoutMs;
-      const initialCountdown = Math.ceil(config.timeoutMs / 1e3);
-      const state = {
-        requestID: form.id,
-        formID: form.id,
-        sessionID: form.sessionID,
-        questions: classification.questions,
-        detection,
-        agentName: agent.name,
-        agentFound: agent.found,
-        focusDisabled: false,
-        status: "auto",
-        lockPath,
-        countdown: initialCountdown,
-        markers: config.recommendedMarkers,
-        uiText: config.uiText
-      };
-      const item = {
-        formID: form.id,
-        sessionID: form.sessionID,
-        answer: classification.answer,
-        state,
-        expiresAt,
-        status: "pending",
-        lockPath,
-        location,
-        log,
-        timeout: void 0,
-        interval: null
-      };
-      const fire = async () => {
-        if (disposed || pending.get(form.id) !== item || item.status !== "pending") return;
-        item.status = "firing";
-        if (item.interval) {
-          clearInterval(item.interval);
-          item.interval = null;
-        }
-        try {
-          try {
-            fs3.statSync(lockPath);
-            log(`skip reply form=${form.id} reason=draft lockfile present`);
-            clearPending(form.id, {
-              removeLock: false
-            });
-            return;
-          } catch (lockErr) {
-            const lockCode = lockErr?.code;
-            if (lockCode !== "ENOENT" || !canUseDraftCoordination(effectiveConfigDir, log)) {
-              log(`skip reply form=${form.id} reason=draft coordination check failed`);
-              clearPending(form.id, {
-                removeLock: false
-              });
-              return;
-            }
-          }
-          await context.data.session.form.sync(form.sessionID, item.location);
-          if (pending.get(form.id) !== item) return;
-          if (disposed) {
-            clearPending(form.id);
-            return;
-          }
-          const forms = context.data.session.form.list(form.sessionID, item.location);
-          const stillPending = Array.isArray(forms) && forms.some((candidate) => candidate.id === form.id);
-          if (!stillPending) {
-            releaseUiLease(form.sessionID, locationDir);
-          }
-          if (!stillPending || pending.get(form.id) !== item || item.status !== "firing" || activeBySession()[form.sessionID]?.formID !== form.id || activeBySession()[form.sessionID]?.focusDisabled) {
-            log(`skip reply form=${form.id} reason=no longer pending or manual interaction`);
-            clearPending(form.id);
-            return;
-          }
-          if (pending.get(form.id) !== item || item.status !== "firing") {
-            clearPending(form.id);
-            return;
-          }
-          await context.data.session.form.reply({
-            sessionID: form.sessionID,
-            formID: form.id,
-            answer: item.answer
-          }, item.location);
-          if (disposed || pending.get(form.id) !== item) return;
-          item.status = "replied";
-          recordSmartQuestionDecision({
-            formID: form.id,
-            sessionID: form.sessionID,
-            status: "replied",
-            matchedMarker: detection.matchedMarker,
-            timeoutMs: config.timeoutMs,
-            timestamp: Date.now()
-          });
-          releaseUiLease(form.sessionID, locationDir);
-          consumeActiveHandoff(form.sessionID);
-          try {
-            context.data.session.form.invalidate(form.sessionID, item.location);
-          } catch (error) {
-            log(`form cache invalidation failed form=${form.id} code=${diagnosticErrorCode(error)}`);
-          }
-          deleteLockfile(lockPath, log);
-          pending.delete(form.id);
-          updateSessionState(form.sessionID, (current) => current?.formID === form.id ? void 0 : current);
-          log(`reply OK form=${form.id}`);
-        } catch (error) {
-          const code = diagnosticErrorCode(error);
-          log(`reply ERROR form=${form.id} code=${code}`);
-          console.error(`[smart-question] Auto-selection failed for form ${form.id} (${code})`);
-          if (pending.get(form.id) === item) {
-            pending.delete(form.id);
-            deleteLockfile(lockPath, log);
-            updateSessionState(form.sessionID, (current) => current?.formID === form.id ? {
-              ...current,
-              focusDisabled: true,
-              errorMessage: config.uiText.autoReplyFailed
-            } : current);
-          }
-        }
-      };
-      item.timeout = setTimeout(() => {
-        void fire();
-      }, config.timeoutMs);
-      if (config.timeoutMs > 0) {
-        item.interval = setInterval(() => {
-          if (pending.get(form.id) !== item || item.status !== "pending") return;
-          const countdown = Math.ceil(Math.max(0, item.expiresAt - Date.now()) / 1e3);
-          updateSessionState(form.sessionID, (current) => {
-            if (!current || current.formID !== form.id || current.countdown === countdown) {
-              return current;
-            }
+  const isCounting = (state) => state.deadlineAt !== void 0 && !state.focusDisabled;
+  function syncDisplayTick() {
+    const counting = !disposed && Object.values(activeBySession()).some(isCounting);
+    if (counting && !displayTick) {
+      displayTick = setInterval(() => {
+        for (const [sessionID, state] of Object.entries(activeBySession())) {
+          if (!isCounting(state)) continue;
+          const countdown = Math.ceil(Math.max(0, state.deadlineAt - Date.now()) / 1e3);
+          updateSessionState(sessionID, (current) => {
+            if (!current || current.countdown === countdown) return current;
             return {
               ...current,
               countdown
             };
           });
-        }, 250);
-      }
-      pending.set(form.id, item);
-      updateSessionState(form.sessionID, () => state);
-      log(`schedule form=${form.id} session=${form.sessionID} timeoutMs=${config.timeoutMs}`);
+        }
+      }, 250);
+    } else if (!counting && displayTick) {
+      clearInterval(displayTick);
+      displayTick = void 0;
+    }
+  }
+  const rpcClient = () => {
+    const client = context.client;
+    if (typeof client?.rpc !== "function") return void 0;
+    try {
+      return client.rpc(SMART_QUESTIONS_RPC_DEFINITION);
+    } catch {
+      return void 0;
+    }
+  };
+  const callOptions = (location) => ({
+    location: location ?? context.location,
+    signal: lifecycleController.signal
+  });
+  const withTimeout = async (call) => {
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve().then(call), new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("rpc timeout")), RPC_TIMEOUT_MS);
+      })]);
     } finally {
-      if (inFlightForms.get(form.id)?.token === flightToken) {
-        inFlightForms.delete(form.id);
+      clearTimeout(timer);
+    }
+  };
+  const toServerOverlay = (state, location) => {
+    if (!state || state.reasonCode && HIDDEN_REASONS.has(state.reasonCode)) return void 0;
+    const config = resolveV2TuiConfig(context, location?.directory ?? context.location?.directory) ?? DEFAULT_CONFIG;
+    const recommendedOptions = (state.choices ?? []).flatMap((choice) => choice.labels.map((label) => ({
+      label,
+      description: choice.description ?? ""
+    })));
+    const isAuto = state.decision?.status === "auto";
+    const notice = notices.get(state.formID);
+    const base = {
+      requestID: state.formID,
+      formID: state.formID,
+      sessionID: state.sessionID,
+      questions: [],
+      detection: isAuto ? {
+        ok: true,
+        answers: (state.choices ?? []).map((c) => c.labels),
+        recommendedOptions
+      } : {
+        ok: false,
+        reason: state.reasonCode ?? ""
+      },
+      agentName: state.agentName ?? state.sessionID.slice(0, 8),
+      agentFound: Boolean(state.agentName) && state.agentName !== state.sessionID.slice(0, 8),
+      focusDisabled: true,
+      status: "auto",
+      markers: config.recommendedMarkers,
+      uiText: config.uiText,
+      ...notice ? {
+        errorMessage: notice
+      } : {}
+    };
+    const countdown = Math.ceil((state.remainingMs ?? 0) / 1e3);
+    switch (state.phase) {
+      case "countdown":
+        return {
+          ...base,
+          focusDisabled: locallyCancelled.has(state.formID) || Boolean(notice),
+          // Relative time, because the server clock may differ from ours.
+          deadlineAt: Date.now() + (state.remainingMs ?? 0),
+          countdown
+        };
+      case "submitting":
+        return {
+          ...base,
+          focusDisabled: Boolean(notice),
+          countdown: 0
+        };
+      case "cancelled":
+        return isAuto ? {
+          ...base,
+          countdown
+        } : void 0;
+      case "manual":
+        return {
+          ...base,
+          status: "manual",
+          statusMessage: config.uiText.manualSubtitle
+        };
+      case "unclassified":
+        return {
+          ...base,
+          status: "unclassified",
+          statusMessage: config.uiText.unclassifiedSubtitle
+        };
+      case "error":
+        if (state.reasonCode === "budget-exhausted") {
+          return {
+            ...base,
+            status: "error",
+            errorMessage: config.uiText.budgetExhausted
+          };
+        }
+        if (state.reasonCode === "remediation-failed") {
+          return {
+            ...base,
+            status: "error",
+            errorMessage: config.uiText.remediationFailed
+          };
+        }
+        return {
+          ...base,
+          errorMessage: config.uiText.autoReplyFailed
+        };
+      default:
+        return void 0;
+    }
+  };
+  const applySnapshot = (snapshot, location) => {
+    if (disposed || owner !== "server" || !snapshot?.sessionID) return;
+    if (snapshot.engineID !== serverEngineID) {
+      for (const sessionID of serverViews.keys()) updateSessionState(sessionID, () => void 0);
+      serverViews.clear();
+      serverEngineID = snapshot.engineID;
+    }
+    const previous = serverViews.get(snapshot.sessionID);
+    if (previous && snapshot.revision < previous.revision) return;
+    const where = location ?? previous?.location;
+    setBounded(serverViews, snapshot.sessionID, {
+      revision: snapshot.revision,
+      state: snapshot.state,
+      location: where
+    });
+    const state = snapshot.state;
+    if (state && state.phase !== "evaluating" && state.phase !== "countdown") {
+      openForms.delete(state.formID);
+    }
+    updateSessionState(snapshot.sessionID, () => toServerOverlay(state, where));
+  };
+  const leaveServerMode = () => {
+    stopServerEvents?.();
+    stopServerEvents = void 0;
+    for (const sessionID of serverViews.keys()) updateSessionState(sessionID, () => void 0);
+    serverViews.clear();
+    openForms.clear();
+    heldUpdates.clear();
+  };
+  const onServerUpdate = (event) => {
+    const snapshot = event?.data;
+    if (owner !== "unknown") {
+      if (snapshot) applySnapshot(snapshot, event?.location);
+      return;
+    }
+    if (!snapshot?.sessionID) return;
+    const held = heldUpdates.get(snapshot.sessionID)?.snapshot;
+    if (held?.engineID === snapshot.engineID && snapshot.revision < held.revision) return;
+    setBounded(heldUpdates, snapshot.sessionID, {
+      snapshot,
+      location: event?.location
+    });
+  };
+  const directoryOf = (location) => location?.directory ?? context.location?.directory;
+  const probeOwner = async (location) => {
+    const client = rpcClient();
+    if (typeof client?.getState !== "function") return;
+    const previous = stopServerEvents;
+    stopServerEvents = client.events?.on?.("updated", (event) => onServerUpdate(event), {
+      signal: lifecycleController.signal
+    });
+    previous?.();
+    const engineBefore = serverEngineID;
+    const viewsBefore = [...serverViews];
+    let result;
+    try {
+      result = await withTimeout(() => client.getState({}, callOptions(location)));
+    } catch {
+      return;
+    }
+    if (disposed) return;
+    if (result?.owner === "server") {
+      if (serverEngineID !== engineBefore && serverEngineID !== result.engineID) return;
+      const adopting = owner === "unknown";
+      owner = "server";
+      legacy?.dispose();
+      legacy = void 0;
+      const sessions = result.sessions ?? [];
+      for (const [sessionID, view] of viewsBefore) {
+        if (serverViews.get(sessionID) !== view) continue;
+        if (directoryOf(view.location) !== directoryOf(location)) continue;
+        if (sessions.some((snapshot) => snapshot.sessionID === sessionID)) continue;
+        serverViews.delete(sessionID);
+        updateSessionState(sessionID, () => void 0);
+      }
+      for (const snapshot of sessions) applySnapshot(snapshot, location);
+      for (const held of heldUpdates.values()) {
+        if (held.snapshot.engineID === result.engineID) applySnapshot(held.snapshot, held.location);
+      }
+      heldUpdates.clear();
+      if (adopting) {
+        for (const [formID, form] of openForms) {
+          if (form.cancelled) sendCancel(formID, form, form.cancelled);
+        }
+      }
+    } else if (result?.owner === "tui") {
+      const open = owner === "unknown" ? [...openForms] : [];
+      stopServerEvents?.();
+      stopServerEvents = void 0;
+      leaveServerMode();
+      owner = "tui";
+      legacy ??= createTuiEngine(context, {
+        resolveConfig: (directory) => resolveV2TuiConfig(context, directory ?? context.location?.directory),
+        onOverlay: (sessionID, state) => updateSessionState(sessionID, () => state)
+      });
+      for (const [formID, tracked] of open) {
+        if (tracked.cancelled) legacy.engine.cancel(formID, tracked.cancelled, tracked.sessionID);
+        if (!tracked.form) continue;
+        const {
+          location: where
+        } = tracked;
+        void legacy.engine.formCreated(tracked.form, {
+          directory: where?.directory,
+          location: where
+        });
+      }
+    }
+  };
+  const refreshOwner = (location) => {
+    const where = location ?? context.location;
+    const key = JSON.stringify([where?.directory, where?.workspaceID]);
+    let probe = probing.get(key);
+    if (!probe) {
+      probe = probeOwner(location).finally(() => probing.delete(key));
+      probing.set(key, probe);
+    }
+    return probe;
+  };
+  const scheduleReprobe = () => {
+    if (disposed || owner !== "unknown" || reprobeTimer || openForms.size === 0) return;
+    reprobeTimer = setTimeout(() => {
+      reprobeTimer = void 0;
+      if (disposed || owner !== "unknown") return;
+      const locations = [...openForms.values()].map((form) => form.location);
+      void Promise.all(locations.map(refreshOwner)).then(scheduleReprobe, scheduleReprobe);
+    }, reprobeDelay);
+    reprobeDelay = Math.min(reprobeDelay * 2, REPROBE_MAX_MS);
+  };
+  const sendCancel = (formID, form, reason) => {
+    if (locallyCancelled.has(formID)) return;
+    setBounded(locallyCancelled, formID, true);
+    updateSessionState(form.sessionID, (current) => current?.formID === formID ? {
+      ...current,
+      focusDisabled: true
+    } : current);
+    const report = (message) => {
+      try {
+        context.ui.toast?.show?.({
+          variant: "warning",
+          message
+        });
+      } catch {
+      }
+      setBounded(notices, formID, message);
+      updateSessionState(form.sessionID, (current) => current?.formID === formID ? {
+        ...current,
+        focusDisabled: true,
+        errorMessage: message
+      } : current);
+    };
+    void (async () => {
+      for (let attempt = 0; attempt < CANCEL_ATTEMPTS && !disposed; attempt++) {
+        try {
+          const client = rpcClient();
+          const result = await withTimeout(() => client.cancel({
+            formID,
+            sessionID: form.sessionID,
+            reason
+          }, callOptions(form.location)));
+          if (result?.outcome === "too_late") report(TOO_LATE_MESSAGE);
+          return;
+        } catch {
+        }
+      }
+      if (disposed) return;
+      locallyCancelled.delete(formID);
+      if (!legacy) report(UNCONFIRMED_MESSAGE);
+    })();
+  };
+  const onFormCreated = async (event) => {
+    if (disposed) return;
+    const form = event?.data?.form ?? event?.properties?.form;
+    if (!form?.id || !form.sessionID || form.sessionID === "global") return;
+    const location = event?.location;
+    const origin = {
+      directory: location?.directory,
+      location
+    };
+    let tracked;
+    if (owner === "unknown") {
+      if (awaitingOwner.has(form.id)) return;
+      const cancelled = openForms.get(form.id)?.cancelled;
+      openForms.delete(form.id);
+      tracked = {
+        sessionID: form.sessionID,
+        location,
+        form,
+        cancelled
+      };
+      setBounded(awaitingOwner, form.id, tracked);
+      await refreshOwner(location);
+      if (disposed || awaitingOwner.get(form.id) !== tracked) return;
+      awaitingOwner.delete(form.id);
+      if (tracked.cancelled) {
+        legacy?.engine.cancel(form.id, tracked.cancelled, form.sessionID);
+        if (owner === "server") sendCancel(form.id, tracked, tracked.cancelled);
+      }
+    }
+    if (legacy) {
+      await legacy.engine.formCreated(form, origin);
+    } else if (owner === "server") {
+      if (!locallyCancelled.has(form.id)) {
+        setBounded(openForms, form.id, {
+          sessionID: form.sessionID,
+          location
+        });
+      }
+    } else if (tracked) {
+      if (openForms.size === 0) reprobeDelay = REPROBE_MIN_MS;
+      setBounded(openForms, form.id, tracked);
+      scheduleReprobe();
+    }
+  };
+  const forgetForm = (formID) => {
+    awaitingOwner.delete(formID);
+    openForms.delete(formID);
+    locallyCancelled.delete(formID);
+    notices.delete(formID);
+  };
+  const forgetSessionForms = (sessionID) => {
+    for (const forms of [awaitingOwner, openForms]) {
+      for (const [formID, form] of forms) {
+        if (form.sessionID === sessionID) forms.delete(formID);
       }
     }
   };
   const onFormSettled = (event, kind = "replied") => {
-    const formID = event?.data?.formID ?? event?.data?.id ?? event?.data?.form?.id ?? event?.properties?.formID ?? event?.properties?.id ?? event?.properties?.form?.id;
-    const rawSessionID = event?.data?.sessionID ?? event?.data?.form?.sessionID ?? event?.properties?.sessionID ?? event?.properties?.form?.sessionID;
-    const targetSession = typeof rawSessionID === "string" && rawSessionID !== "global" ? rawSessionID : typeof formID === "string" ? pending.get(formID)?.sessionID ?? remediatedForms.get(formID) ?? inFlightForms.get(formID)?.sessionID ?? Object.keys(activeBySession()).find((sId) => activeBySession()[sId]?.formID === formID) ?? Array.from(uiInteractionLeases.entries()).find(([, v]) => v.formID === formID)?.[0] : void 0;
-    const currentFormID = targetSession ? uiInteractionLeases.get(targetSession)?.formID ?? activeBySession()[targetSession]?.formID : void 0;
-    if (targetSession && typeof formID === "string" && currentFormID && currentFormID !== formID) {
-      setBounded(settledForms, formID, true, MAX_SETTLED_FORMS);
-      inFlightForms.delete(formID);
-      remediatedForms.delete(formID);
-      unmarkFormRemediated(formID);
-      clearPending(formID);
-      const existingState = activeBySession()[targetSession];
-      if (existingState?.formID === formID && existingState.lockPath) {
-        try {
-          deleteLockfile(existingState.lockPath);
-        } catch {
-        }
-      }
-      updateSessionState(targetSession, (current) => current?.formID === formID ? void 0 : current);
+    const payload = event?.data ?? event?.properties;
+    const rawFormID = payload?.formID ?? payload?.id ?? payload?.form?.id;
+    const formID = typeof rawFormID === "string" ? rawFormID : void 0;
+    const rawSessionID = payload?.sessionID ?? payload?.form?.sessionID;
+    const sessionID = typeof rawSessionID === "string" ? rawSessionID : void 0;
+    if (formID) forgetForm(formID);
+    if (legacy) {
+      legacy.engine.formSettled({
+        formID,
+        sessionID,
+        kind,
+        directory: event?.location?.directory
+      });
       return;
     }
-    const wasRemediated = typeof formID === "string" && remediatedForms.has(formID);
-    if (typeof formID === "string") {
-      setBounded(settledForms, formID, true, MAX_SETTLED_FORMS);
-      inFlightForms.delete(formID);
-      userCancelledForms.delete(formID);
-      remediatedForms.delete(formID);
-      if (kind !== "cancelled") {
-        unmarkFormRemediated(formID);
-      }
-      clearPending(formID);
-    }
-    if (targetSession) {
-      const existingState = activeBySession()[targetSession];
-      if (existingState?.lockPath && (!formID || existingState.formID === formID)) {
-        try {
-          deleteLockfile(existingState.lockPath);
-        } catch {
-        }
-      }
-      if (typeof formID === "string") {
-        updateSessionState(targetSession, (current) => current?.formID === formID ? void 0 : current);
-      } else {
-        updateSessionState(targetSession, () => void 0);
-      }
-      if (kind === "cancelled" && wasRemediated) {
-        const prevDir = uiInteractionLeases.get(targetSession)?.dir ?? event?.location?.directory ?? context.location?.directory;
-        releaseUiLease(targetSession, prevDir);
-        const remediationTtlMs = 45e3;
-        setUiInteractionLease(targetSession, {
-          release: acquireSessionLease({
-            sessionID: targetSession,
-            owner: "opencode-smart-questions",
-            kind: "user_interaction",
-            ttlMs: remediationTtlMs,
-            reason: `remediation:${formID}`
-          }),
-          dir: prevDir,
-          formID: typeof formID === "string" ? formID : void 0
-        });
-        syncRemoteLease(targetSession, true, prevDir, remediationTtlMs, `remediation:${formID}`);
-      } else {
-        releaseUiLease(targetSession, event?.location?.directory);
-        consumeActiveHandoff(targetSession);
-        sessionChains.delete(targetSession);
-      }
+    if (!formID) return;
+    for (const [sid, view] of serverViews) {
+      if (view.state?.formID !== formID) continue;
+      view.state = null;
+      updateSessionState(sid, () => void 0);
     }
   };
   const cleanups = [];
@@ -2922,6 +3983,26 @@ var setup = async (context) => {
       } catch {
       }
     }
+  };
+  const teardown = () => {
+    disposed = true;
+    lifecycleController.abort();
+    try {
+      stopServerEvents?.();
+    } catch {
+    }
+    legacy?.dispose();
+    legacy = void 0;
+    disposeCleanups();
+    clearTimeout(reprobeTimer);
+    heldUpdates.clear();
+    awaitingOwner.clear();
+    openForms.clear();
+    serverViews.clear();
+    locallyCancelled.clear();
+    notices.clear();
+    setActiveBySession({});
+    syncDisplayTick();
   };
   const NON_INTERVENTION_KEYS = /* @__PURE__ */ new Set(["pageup", "pagedown", "home", "end", "scrollup", "scrolldown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "shift", "ctrl", "control", "alt", "option", "meta", "super", "hyper", "leftshift", "rightshift", "leftctrl", "rightctrl", "leftalt", "rightalt", "leftmeta", "rightmeta", "leftsuper", "rightsuper", "lefthyper", "righthyper", "iso_level3_shift", "iso_level5_shift", "capslock", "numlock", "scrolllock"]);
   const getCachedSessionInfo = (sessionID) => {
@@ -2942,8 +4023,8 @@ var setup = async (context) => {
     }
   };
   const checkSessionEligibility = (sessionInfo, eventLocation) => {
-    const sessionDirectory = sessionInfo?.location?.directory ?? sessionInfo?.directory;
-    const directory = eventLocation?.directory ?? sessionDirectory ?? context.location?.directory;
+    const sessionDirectory2 = sessionInfo?.location?.directory ?? sessionInfo?.directory;
+    const directory = eventLocation?.directory ?? sessionDirectory2 ?? context.location?.directory;
     const config = resolveV2TuiConfig(context, directory);
     if (!config?.enabled) return false;
     return isEligibleSessionInfo(sessionInfo, config.includeSubagents === true);
@@ -2972,8 +4053,31 @@ var setup = async (context) => {
     })();
   };
   let lastRenderedSlotSessionID;
+  const cancellableForms = () => {
+    const forms = new Map(awaitingOwner);
+    for (const {
+      formID,
+      sessionID
+    } of legacy?.engine.activeForms() ?? []) {
+      forms.set(formID, {
+        sessionID
+      });
+    }
+    for (const [formID, form] of openForms) forms.set(formID, form);
+    for (const [sessionID, view] of serverViews) {
+      const phase = view.state?.phase;
+      if (phase === "evaluating" || phase === "countdown") {
+        forms.set(view.state.formID, {
+          sessionID,
+          location: view.location
+        });
+      }
+    }
+    return forms;
+  };
   const cancelActiveInteraction = (reason) => {
-    if (pending.size === 0 && inFlightForms.size === 0) return;
+    const forms = cancellableForms();
+    if (forms.size === 0) return;
     const targets = /* @__PURE__ */ new Set();
     try {
       const route = context.ui.router.current();
@@ -2996,40 +4100,28 @@ var setup = async (context) => {
         }
       }
     }
-    for (const item of pending.values()) {
-      if (targets.has(item.sessionID)) continue;
+    for (const form of forms.values()) {
+      if (targets.has(form.sessionID)) continue;
       if (targets.size === 0) {
-        targets.add(item.sessionID);
+        targets.add(form.sessionID);
         continue;
       }
       if (typeof rootFn === "function" && activeRoots.size > 0) {
         try {
-          const rootID = rootFn(item.sessionID);
+          const rootID = rootFn(form.sessionID);
           if (typeof rootID === "string" && activeRoots.has(rootID)) {
-            targets.add(item.sessionID);
+            targets.add(form.sessionID);
           }
         } catch {
         }
       }
     }
-    for (const entry of inFlightForms.values()) {
-      if (targets.has(entry.sessionID)) continue;
-      if (targets.size === 0) {
-        targets.add(entry.sessionID);
-        continue;
-      }
-      if (typeof rootFn === "function" && activeRoots.size > 0) {
-        try {
-          const rootID = rootFn(entry.sessionID);
-          if (typeof rootID === "string" && activeRoots.has(rootID)) {
-            targets.add(entry.sessionID);
-          }
-        } catch {
-        }
-      }
-    }
-    for (const sessionID of targets) {
-      cancelSessionAutoSelection(sessionID, reason);
+    for (const [formID, form] of forms) {
+      if (!targets.has(form.sessionID)) continue;
+      const waiting = awaitingOwner.get(formID) ?? openForms.get(formID);
+      if (waiting) waiting.cancelled = reason;
+      if (legacy) legacy.engine.cancel(formID, reason, form.sessionID);
+      else sendCancel(formID, form, reason);
     }
   };
   const onKey = (keyEvent) => {
@@ -3038,10 +4130,10 @@ var setup = async (context) => {
     }
     const keyName = typeof keyEvent?.name === "string" ? keyEvent.name.toLowerCase() : "";
     if (keyName && NON_INTERVENTION_KEYS.has(keyName)) return;
-    cancelActiveInteraction("user keyboard interaction");
+    cancelActiveInteraction("keypress");
   };
   const onPaste = () => {
-    cancelActiveInteraction("user paste interaction");
+    cancelActiveInteraction("paste");
   };
   try {
     cleanups.push(context.data.on("form.created", onFormCreated));
@@ -3061,26 +4153,31 @@ var setup = async (context) => {
       if (item?.type === "synthetic") {
         setHandoffIfEligible(sessionID, item, event?.location);
       } else if (item?.type === "user" && !isInternalNonHumanMessage(item, sessionID)) {
-        releaseUiLease(sessionID, event?.location?.directory);
-        invalidateActiveHandoff(sessionID);
-        sessionChains.delete(sessionID);
-        cancelInFlightForSession(sessionID);
-        clearSessionState(sessionID);
+        forgetSessionForms(sessionID);
+        if (legacy) legacy.engine.userMessage(sessionID);
+        else invalidateActiveHandoff(sessionID);
       }
     }));
     cleanups.push(context.data.on("session.deleted", (event) => {
       const payload = event?.data ?? event?.properties;
       const sessionID = String(payload?.sessionID ?? payload?.info?.id ?? payload?.session?.id ?? payload?.id ?? "");
       if (sessionID && sessionID !== "global") {
-        releaseUiLease(sessionID, event?.location?.directory);
-        clearActiveHandoff(sessionID);
-        forgetMeshSession(sessionID);
-        sessionChains.delete(sessionID);
-        cancelInFlightForSession(sessionID);
-        cleanupSessionRemediations(sessionID);
-        clearSessionState(sessionID);
+        forgetSessionForms(sessionID);
+        serverViews.delete(sessionID);
+        if (legacy) {
+          legacy.engine.sessionDeleted(sessionID);
+        } else {
+          clearActiveHandoff(sessionID);
+          forgetMeshSession(sessionID);
+        }
+        updateSessionState(sessionID, () => void 0);
       }
     }));
+    for (const type of ["server.connected", "plugin.updated"]) {
+      cleanups.push(context.data.on(type, (event) => {
+        if (!disposed) void refreshOwner(event?.location);
+      }));
+    }
     const keyInput = context.renderer.keyInput;
     const subscribeKey = typeof keyInput.prependListener === "function" ? keyInput.prependListener.bind(keyInput) : keyInput.on.bind(keyInput);
     subscribeKey("keypress", onKey);
@@ -3118,36 +4215,11 @@ var setup = async (context) => {
       }
     }));
   } catch (error) {
-    disposed = true;
-    releaseAllUiLeases();
-    inFlightForms.clear();
-    lifecycleController.abort();
-    disposeCleanups();
-    for (const formID of pending.keys()) {
-      clearPending(formID);
-    }
-    remediatedForms.clear();
-    settledForms.clear();
-    userCancelledForms.clear();
-    sessionChains.clear();
-    setActiveBySession({});
+    teardown();
     throw error;
   }
-  return () => {
-    disposed = true;
-    releaseAllUiLeases();
-    inFlightForms.clear();
-    lifecycleController.abort();
-    disposeCleanups();
-    for (const formID of pending.keys()) {
-      clearPending(formID);
-    }
-    remediatedForms.clear();
-    settledForms.clear();
-    userCancelledForms.clear();
-    sessionChains.clear();
-    setActiveBySession({});
-  };
+  void refreshOwner();
+  return teardown;
 };
 var OpencodeSmartQuestionsTui = OpenCodeV2Tui.define({
   id: "opencode-smart-questions.tui",

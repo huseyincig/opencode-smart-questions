@@ -19,6 +19,13 @@ function tempDirectory(t) {
   return directory;
 }
 
+// A server without `ctx.session.form` hands the countdown to the TUI.
+function legacyOwnerRpc() {
+  return {
+    getState: async () => ({ owner: 'tui', engineID: 'legacy-host', sessions: [], history: [] }),
+  };
+}
+
 test('1.1: resolveConfig with static fallback options applies fallback when resolver returns undefined', (t) => {
   const dir = tempDirectory(t);
   const resolved = resolveSmartQuestionConfig(dir, {
@@ -45,6 +52,7 @@ function makeTuiHarness(t, overrides = {}) {
   const context = {
     location: { directory: dir },
     options: overrides.options ?? { timeoutMs: 25 },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) {
         events.set(type, handler);
@@ -499,6 +507,7 @@ test('2.5b: TUI treats OpenCode UnknownError synthetic response as rejected with
     formList: () => [form],
   });
   h.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       async synthetic() {
         syntheticCalls += 1;
@@ -1297,6 +1306,7 @@ test('4.3 (mesh): TUI retains lease when form stays open, syncs non-empty stale 
     formList: () => [remForm1, remForm2],
   });
   hRem.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       async synthetic() {
         syntheticSent += 1;
@@ -1420,6 +1430,7 @@ test('4.5 (mesh): TUI preserves remediation budget when form.cancelled arrives w
     formList: () => [formA1, formA2],
   });
   hA.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       synthetic() {
         syntheticCallsA += 1;
@@ -1465,6 +1476,7 @@ test('4.5 (mesh): TUI preserves remediation budget when form.cancelled arrives w
     formList: () => [formB1],
   });
   hB.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       synthetic() {
         return new Promise((resolve) => {
@@ -1557,6 +1569,7 @@ test('4.6 (mesh): server form.cancelled during unclassified form remediation pre
     formList: () => [unclassifiedForm],
   });
   hTui.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       async synthetic() {
         return { ok: true };
@@ -1748,6 +1761,7 @@ test('5.1: unsupported V2 form fields (free-text, hidden, conditional) do not tr
     formList: () => [freeTextForm],
   });
   h.context.client = {
+    rpc: legacyOwnerRpc,
     session: {
       async synthetic() {
         syntheticCalls += 1;

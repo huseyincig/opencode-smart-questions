@@ -1,10 +1,12 @@
 import { Plugin as OpenCodeV2 } from '@opencode/plugin';
 import { hasSmartQuestionConfigOptions, resolveSmartQuestionConfig, } from './config.js';
 import { buildRecommendationGuidance, SQ_GUIDANCE_SENTINEL } from './guidance.js';
-import { isEligibleSessionInfo } from './session-scope.js';
+import { isEligibleSessionScope, resolveSessionLineage } from './session-scope.js';
 import { clearActiveHandoff, consumeActiveHandoff, extractCurrentTurnGuardianHandoff, extractTrustedGuardianHandoff, invalidateActiveHandoff, isFormRemediated, isInternalNonHumanMessage, registerSmartQuestionsCapability, setActiveHandoff, unmarkFormRemediated, } from './handoff.js';
 import { acquireSessionLease, forgetMeshSession, isTrustedMeshMessage, registerMeshStateRpc, resolveMeshAgentProfile, } from './bridge.js';
+import { startServerHost } from './server-host.js';
 export * from './types.js';
+export * from './rpc.js';
 export { loadConfig, resolveSmartQuestionConfig, normalizeSmartQuestionConfig, DEFAULT_RECOMMENDED_MARKERS, DEFAULT_MANUAL_MARKERS, DEFAULT_MANUAL_ON_PATTERNS, DEFAULT_MAX_UNCLASSIFIED_REMEDIATIONS, DEFAULT_CONFIG, } from './config.js';
 export { recordSmartQuestionDecision, getRecentSmartQuestionDecisions, clearSmartQuestionDecisions, } from './diagnostics.js';
 export * from './detector.js';
@@ -167,6 +169,7 @@ const setupV2 = async (context) => {
     };
     ensureDirectoryCapability(context.location?.directory);
     const registrations = [];
+    let serverHost;
     const disposeRegistrations = async () => {
         for (const release of activeInteractionLeases.values()) {
             try {
@@ -186,6 +189,7 @@ const setupV2 = async (context) => {
             }
         }
     };
+    const isEligibleSession = async (sessionInfo, includeSubagents) => isEligibleSessionScope(await resolveSessionLineage(sessionInfo, (sessionID) => context.session.get({ sessionID })), includeSubagents);
     const resolveEligibleSessionConfig = async (sessionID, eventDirectory) => {
         if (!sessionID)
             return null;
@@ -200,7 +204,7 @@ const setupV2 = async (context) => {
         const config = resolveSmartQuestionConfig(dir, pluginOptions);
         if (!config?.enabled)
             return null;
-        if (!isEligibleSessionInfo(sessionInfo, config.includeSubagents === true)) {
+        if (!(await isEligibleSession(sessionInfo, config.includeSubagents === true))) {
             return null;
         }
         ensureDirectoryCapability(dir);
@@ -217,6 +221,8 @@ const setupV2 = async (context) => {
             });
             registrations.push({ dispose: disposeMeshRpc });
         }
+        serverHost = await startServerHost(context, pluginOptions);
+        registrations.push(serverHost);
         const contextRegistration = await context.session.hook('context', async (event) => {
             const sessionID = String(event.sessionID ?? '');
             if (!sessionID)
@@ -232,7 +238,7 @@ const setupV2 = async (context) => {
             const config = resolveSmartQuestionConfig(sessionDirectory, pluginOptions);
             if (!config?.enabled)
                 return;
-            if (!isEligibleSessionInfo(sessionInfo, config.includeSubagents === true))
+            if (!(await isEligibleSession(sessionInfo, config.includeSubagents === true)))
                 return;
             ensureDirectoryCapability(sessionDirectory);
             let skipGuidanceForHiWorker = false;
@@ -303,7 +309,11 @@ const setupV2 = async (context) => {
                 return;
             }
             releaseInteractionLease(sessionID);
-            invalidateActiveHandoff(sessionID);
+            // An engine invalidates the handoff itself, and only for sessions it owns.
+            if (serverHost?.engine)
+                serverHost.engine.userMessage(sessionID);
+            else
+                invalidateActiveHandoff(sessionID);
         });
         if (!promptRegistration || typeof promptRegistration.dispose !== 'function') {
             throw new Error('V2 prompt hook did not return a valid registration');
@@ -324,6 +334,8 @@ const setupV2 = async (context) => {
                             signal: eventController.signal,
                             types: [...SERVER_SUBSCRIBED_EVENT_TYPES],
                         });
+                        // Pick up forms whose events were missed while the stream was down.
+                        void serverHost?.engine?.reconcile().catch(() => { });
                         for await (const evt of stream) {
                             if (eventController.signal.aborted)
                                 break;
@@ -338,6 +350,29 @@ const setupV2 = async (context) => {
                             const formID = eventFormID(data);
                             const sessionID = eventSessionID(data, eventType) ||
                                 (formID ? (formSessionByFormID.get(formID) ?? '') : '');
+                            const engine = serverHost?.engine;
+                            if (engine && eventType === 'form.created') {
+                                const form = data?.form;
+                                // Not awaited: settlement events must keep flowing while a form is evaluated.
+                                if (form) {
+                                    void engine
+                                        .formCreated(form, {
+                                        directory: eventDir,
+                                        location: evt.location,
+                                    })
+                                        .catch(() => { });
+                                }
+                                continue;
+                            }
+                            if (engine && (eventType === 'form.replied' || eventType === 'form.cancelled')) {
+                                engine.formSettled({
+                                    formID,
+                                    sessionID,
+                                    kind: eventType === 'form.replied' ? 'replied' : 'cancelled',
+                                    directory: eventDir,
+                                });
+                                continue;
+                            }
                             if (!sessionID)
                                 continue;
                             if (eventType === 'session.synthetic') {
@@ -361,7 +396,10 @@ const setupV2 = async (context) => {
                                 }
                                 else if (itemType === 'user' && !isInternalNonHumanMessage(item, sessionID)) {
                                     releaseInteractionLease(sessionID);
-                                    invalidateActiveHandoff(sessionID);
+                                    if (engine)
+                                        engine.userMessage(sessionID, eventDir);
+                                    else
+                                        invalidateActiveHandoff(sessionID);
                                 }
                             }
                             else if (eventType === 'form.created') {
@@ -436,6 +474,7 @@ const setupV2 = async (context) => {
                                 }
                             }
                             else if (eventType === 'session.deleted') {
+                                engine?.sessionDeleted(sessionID);
                                 releaseInteractionLease(sessionID);
                                 clearActiveHandoff(sessionID);
                                 forgetMeshSession(sessionID);

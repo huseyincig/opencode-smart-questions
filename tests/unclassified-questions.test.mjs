@@ -18,6 +18,10 @@ test.beforeEach(() => {
 const TEST_ROOT_SESSION_ID = 'ses-test-root';
 const TEST_CHILD_SESSION_ID = 'ses-test-child';
 
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: 'tui', engineID: 'legacy-test-host', sessions: [], history: [] }),
+});
+
 async function createV2Harness(t, options = {}, isChild = false, syntheticImpl) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sq-unclass-v2-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -32,6 +36,7 @@ async function createV2Harness(t, options = {}, isChild = false, syntheticImpl) 
     location: { directory },
     options: { enabled: true, configDir: directory, ...options },
     client: {
+      rpc: legacyOwnerRpc,
       session: {
         synthetic: async (params) => {
           promptCalls.push(params);

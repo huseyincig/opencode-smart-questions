@@ -18,6 +18,11 @@ import {
 import { detectV2FormRecommendations } from '../dist/form-adapter.js';
 
 
+// A server without `ctx.session.form` hands the countdown to the TUI.
+const legacyOwnerRpc = () => ({
+  getState: async () => ({ owner: 'tui', engineID: 'legacy-host', sessions: [], history: [] }),
+});
+
 test('detectRecommendations - valid case: exactly one recommended per question', () => {
   const questions = [
     {
@@ -756,6 +761,7 @@ function createV2TuiMock(tempDir, timeoutMs = 25) {
       configDir: tempDir,
     },
     location: { directory: tempDir },
+    client: { rpc: legacyOwnerRpc },
     data: {
       on(type, handler) {
         eventHandlers.set(type, handler);
@@ -844,6 +850,7 @@ test('V2 TUI structured synthetic rejection remains retryable', async () => {
     const mock = createV2TuiMock(tempDir, 20);
     let attempts = 0;
     mock.context.client = {
+      rpc: legacyOwnerRpc,
       session: {
         async synthetic() {
           attempts++;
@@ -879,6 +886,7 @@ test('V2 TUI unclassified remediation send failure remains retryable', async () 
     const mock = createV2TuiMock(tempDir, 20);
     let attempts = 0;
     mock.context.client = {
+      rpc: legacyOwnerRpc,
       session: {
         async synthetic() {
           attempts++;
@@ -993,12 +1001,12 @@ test('OpenCode v2 TUI user interaction cancels auto-reply without consuming inpu
 });
 
 test('TUI source never injects fake stdin keypresses', () => {
-  const source = fs.readFileSync(
-    path.resolve(__dirname, '../src/ui.tsx'),
-    'utf8'
+  // The legacy reply path lives in tui-host.ts; neither file may touch stdin.
+  const [ui, host] = ['../src/ui.tsx', '../src/tui-host.ts'].map((file) =>
+    fs.readFileSync(path.resolve(__dirname, file), 'utf8')
   );
-  assert.doesNotMatch(source, /process\.stdin\.emit\s*\(/);
-  assert.match(source, /session\.form\.reply/);
+  assert.doesNotMatch(ui + host, /process\.stdin\.emit\s*\(/);
+  assert.match(host, /session\.form\.reply/);
 });
 
 
@@ -1338,6 +1346,7 @@ test('V2 TUI follows the live form location instead of a setup-time location sna
   const keyHandlers = new Map();
 
   const context = {
+    client: { rpc: legacyOwnerRpc },
     options: { config: { enabled: true, timeoutMs: 15, recommendedMarkers: ['[SQ:recommended]'] } },
     get location() { return currentLocation; },
     data: {
@@ -1424,6 +1433,7 @@ test('diagnostic logging does not expose option labels or raw transport errors',
       }],
     };
     dispose = await ui.setup({
+      client: { rpc: legacyOwnerRpc },
       location: { directory: root },
       options: {
         enabled: true,

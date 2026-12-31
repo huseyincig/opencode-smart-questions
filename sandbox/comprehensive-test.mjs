@@ -37,6 +37,10 @@ async function withV2Sandbox(options, fn) {
     location: { directory: sandboxDir },
     options: { enabled: true, timeoutMs: 30, configDir: sandboxDir, ...options },
     client: {
+      // A server without `ctx.session.form` hands the countdown to the TUI.
+      rpc: () => ({
+        getState: async () => ({ owner: 'tui', engineID: 'sandbox', sessions: [], history: [] }),
+      }),
       session: {
         async synthetic(req) {
           synthetics.push(req);
